@@ -532,8 +532,8 @@ done:
  * @brief Perform lazy hardware initialization
  *
  * This function configures the hardware on first use to save power during boot.
- * It reads current settings, compares with desired configuration, and only
- * updates the chip if necessary (writing to EEPROM is expensive - 60ms).
+ * It reads the chip's current settings; the stored configuration is not
+ * changed.
  */
 static int regulator_tps65132_hw_init(const struct device *dev)
 {
@@ -579,31 +579,19 @@ static int regulator_tps65132_hw_init(const struct device *dev)
 			goto done;
 		}
 
+		/* The chip loads its configuration from its own EEPROM, which
+		 * is programmed at manufacture. Leave it as stored: rewriting it
+		 * here would also mean storing it again, and the EEPROM is only
+		 * rated for a limited number of stores.
+		 */
 		cfg = common_config->apps << TPS65132_REG_CFG_APP_POS |
 		      common_config->sequ << TPS65132_REG_CFG_SEQU_POS |
 		      common_config->seqd << TPS65132_REG_CFG_SEQD_POS;
 
-		/* Only update if configuration differs */
 		if ((value & (TPS65132_REG_CFG_APP_MASK | TPS65132_REG_CFG_SEQU_MASK |
 			      TPS65132_REG_CFG_SEQD_MASK)) != cfg) {
-
-			cfg = (value & ~(TPS65132_REG_CFG_APP_MASK | TPS65132_REG_CFG_SEQU_MASK |
-					 TPS65132_REG_CFG_SEQD_MASK)) |
-			      cfg;
-
-			ret = tps65132_i2c_update_byte(&common_config->i2c, TPS65132_REG_CFG, cfg,
-						       cfg);
-			if (ret < 0) {
-				goto done;
-			}
-
-			/* Write to EEPROM (expensive operation) */
-			ret = tps65132_i2c_write_byte(&common_config->i2c, TPS65132_REG_CTL, 0x80);
-			if (ret < 0) {
-				goto done;
-			}
-
-			k_sleep(K_MSEC(60)); /* Wait for EEPROM update */
+			LOG_DBG("TPS65132 stored config 0x%02x kept (devicetree asks 0x%02x)",
+				value, cfg);
 		}
 
 		common_data->hw_initialized = true;
