@@ -148,12 +148,21 @@ halo_malloc() / halo_realloc() / halo_free()   (HALO_MEM_REGION_AUTO)
   (`CONFIG_HALO_LUA_MICROPHONE_RING_BUFFER_SIZE`, 64 KB) is always placed in the
   second heap while the mic runs, and the SE firmware buffer is always internal.
 
-Measured on a Halo Dev Kit with no app running and `/lfs` empty (0.8.20):
+Measured on a Halo Dev Kit with no app running:
 
-| What | Result |
-|---|---|
-| Largest single Lua allocation (one `string.rep`) | about 267 KB (273,408 B) |
-| Total that Lua could fill with 16 KB strings | about 689 KB |
+| What | Idle | Microphone running |
+|---|---|---|
+| Free, both heaps | 764,800 B | 673,368 B |
+| Largest free block (the ITCM heap) | 458,640 B | 393,096 B |
+| Largest free block, internal heap | 273,600 B | 248,192 B |
+| Largest `string.rep` result | 273,800 B | 248,192 B |
+| Total that Lua could fill with 16 KB strings | about 689 KB | |
+
+`string.rep`, `table.concat` and `string.format` build their result in a
+`luaL_Buffer` and then copy it into the new string, so both blocks are live
+at once. The largest string they can build is therefore about the internal
+heap's largest block, not the ITCM heap's. `..` creates the result string
+directly, with no separate buffer.
 
 Running out of memory raises an ordinary Lua `not enough memory` error, which
 `pcall` catches. The VM keeps running.

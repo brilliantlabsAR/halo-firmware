@@ -177,12 +177,13 @@ This firmware provides a subset of standard Lua functions and Halo-specific APIs
 |---|---|---|
 | File storage (`/lfs`) | about 121 KB (123,968 B free after `file.remove_all()`) | Stored in 1 KB blocks: any file over 64 B takes at least 1 KB. `remove_all()` keeps the settings file. |
 | Lua heap, total | about 690 KB | Shared with firmware. Features such as the microphone allocate from the same memory while running. |
-| Lua heap, one object | about 267 KB | A single string, table or buffer must fit in one contiguous block. |
+| Lua heap, one allocation | about 448 KB (about 384 KB while the microphone runs) | One string, table or buffer must fit in one heap's largest free block. |
+| Largest built string | about 267 KB (about 242 KB while the microphone runs) | `string.rep`, `table.concat` and `string.format` hold a build buffer and the result at the same time. |
 | Camera JPEG buffer | 128 KB, separate | Outside the Lua heap and `/lfs`. A `"VERY_HIGH"` capture is about 80–85 KB. |
 
 The heap is two on-chip regions that Lua sees as one, so many objects can add
-up to more than one region holds but no single object can be larger than the
-largest free block of either (see
+up to more than one region holds, but no single object can be larger than the
+largest free block of either one (see
 [LUA_RUNTIME.md](LUA_RUNTIME.md#memory-management)). `collectgarbage("count")`
 reports only what the Lua VM holds (in KB), not the memory left. To move large
 data such as a camera image, read and send it in chunks of
