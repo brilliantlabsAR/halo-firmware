@@ -29,7 +29,8 @@ typedef struct {
 	size_t total_size;      /**< Total memory size */
 	size_t used_size;       /**< Currently used bytes */
 	size_t free_size;       /**< Currently free bytes */
-	size_t max_block_size;  /**< Largest allocatable block */
+	size_t largest_free;    /**< Largest single allocation that would succeed now */
+	size_t peak_size;       /**< Most bytes in use at once since boot */
 } halo_mem_stats_t;
 
 /**
@@ -77,6 +78,14 @@ void halo_free(void *ptr);
 
 /**
  * @brief Get memory statistics
+ *
+ * For AUTO, sizes are summed over both heaps, largest_free is the larger of
+ * the two heaps' (one allocation never spans both), and peak_size is the
+ * combined peak, not the sum of the per-heap peaks.
+ *
+ * largest_free is found by trial allocation (about 20 alloc/free pairs per
+ * heap), so this is meant for occasional queries, not hot paths. Other
+ * threads keep allocating meanwhile; every field is a snapshot.
  *
  * @param region Memory region to query (or AUTO for combined)
  * @param stats Pointer to statistics structure to fill

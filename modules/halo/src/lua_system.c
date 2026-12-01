@@ -15,6 +15,7 @@
 #include <halo/lua_service.h>
 #include <halo/battery_manager.h>
 #include <halo/pm_manager.h>
+#include <halo/mem_manager.h>
 #include <se_service.h>
 #ifdef CONFIG_HALO_BLE_MANAGER
 #include <halo/ble_connection.h>
@@ -458,6 +459,83 @@ static int lua_wakeup_source(lua_State *L)
 	return 1;
 }
 
+static void push_mem_stats(lua_State *L, const halo_mem_stats_t *stats)
+{
+	lua_createtable(L, 0, 4);
+	lua_pushinteger(L, stats->total_size);
+	lua_setfield(L, -2, "total");
+	lua_pushinteger(L, stats->free_size);
+	lua_setfield(L, -2, "free");
+	lua_pushinteger(L, stats->largest_free);
+	lua_setfield(L, -2, "largest");
+	lua_pushinteger(L, stats->peak_size);
+	lua_setfield(L, -2, "peak");
+}
+
+/**
+ * @brief Lua: frame.memory()
+ *
+ * Report the memory left for Lua and the firmware. Lua allocates from two
+ * heaps (internal, then ITCM) that it sees as one, so the useful numbers are
+ * the free total and the largest single allocation that would succeed now.
+ * All values are bytes and a snapshot: firmware threads allocate meanwhile.
+ * Lua garbage that has not been collected yet counts as used.
+ *
+ * Returns a table:
+ *   total, free, largest, peak  both heaps (largest: one allocation never
+ *                               spans them; peak: most in use at once since
+ *                               boot)
+ *   lua                         bytes the Lua VM holds
+ *   regions.internal, regions.itcm  {total, free, largest, peak} per heap
+ *
+ * Example:
+ *   collectgarbage()
+ *   local m = frame.memory()
+ *   print(m.free, m.largest)
+ *
+ * @param L Lua state
+ * @return 1 (the table)
+ */
+static int lua_memory(lua_State *L)
+{
+	halo_mem_stats_t all, internal;
+	int ret;
+
+	ret = halo_mem_get_stats(HALO_MEM_REGION_AUTO, &all);
+	if (ret == 0) {
+		ret = halo_mem_get_stats(HALO_MEM_REGION_INTERNAL, &internal);
+	}
+	if (ret) {
+		return luaL_error(L, "Failed to read memory stats: %d", ret);
+	}
+#if defined(CONFIG_HALO_MEM_USE_EXTERNAL_SRAM)
+	halo_mem_stats_t itcm;
+
+	ret = halo_mem_get_stats(HALO_MEM_REGION_EXTERNAL, &itcm);
+	if (ret) {
+		return luaL_error(L, "Failed to read memory stats: %d", ret);
+	}
+#endif
+
+	/* Read the VM's usage before building the result, which allocates */
+	lua_Integer lua_bytes = (lua_Integer)lua_gc(L, LUA_GCCOUNT) * 1024 +
+				lua_gc(L, LUA_GCCOUNTB);
+
+	push_mem_stats(L, &all);
+	lua_pushinteger(L, lua_bytes);
+	lua_setfield(L, -2, "lua");
+
+	lua_createtable(L, 0, 2);
+	push_mem_stats(L, &internal);
+	lua_setfield(L, -2, "internal");
+#if defined(CONFIG_HALO_MEM_USE_EXTERNAL_SRAM)
+	push_mem_stats(L, &itcm);
+	lua_setfield(L, -2, "itcm");
+#endif
+	lua_setfield(L, -2, "regions");
+	return 1;
+}
+
 /**
  * @brief Service lifecycle event handler
  *
@@ -562,6 +640,9 @@ int lua_open_system_library(lua_State *L)
 
 	lua_pushcfunction(L, lua_get_eui);
 	lua_setfield(L, -2, "get_eui");
+
+	lua_pushcfunction(L, lua_memory);
+	lua_setfield(L, -2, "memory");
 
 	/* Pop frame table */
 	lua_pop(L, 1);
