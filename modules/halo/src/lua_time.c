@@ -150,10 +150,21 @@ static int lua_time_zone(lua_State *L)
 		p++;
 	}
 
-	/* Parse time zone string (e.g., "+08:00", "-05:30") */
-	if (sscanf(p, "%u:%u", &hour, &minute) != 2) {
+	/* Parse time zone string (e.g., "+08:00", "-05:30"): one or two hour
+	 * digits, a colon, two minute digits and nothing else. sscanf("%u:%u")
+	 * also took blanks, a second sign and trailing text.
+	 */
+	const char *d = p;
+
+	while (*d >= '0' && *d <= '9' && d - p < 2) {
+		hour = hour * 10 + (unsigned int)(*d - '0');
+		d++;
+	}
+	if (d == p || d[0] != ':' || !(d[1] >= '0' && d[1] <= '9') ||
+	    !(d[2] >= '0' && d[2] <= '9') || d[3] != '\0') {
 		return luaL_error(L, "time zone must be in format '+HH:MM' or '-HH:MM'");
 	}
+	minute = (unsigned int)(d[1] - '0') * 10 + (unsigned int)(d[2] - '0');
 
 	/* Validate hour range (-12 to +14) */
 	if ((sign > 0 && hour > 14) || (sign < 0 && hour > 12)) {

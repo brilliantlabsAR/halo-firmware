@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <stdio.h>
 #include <errno.h>
 #include <string.h>
 
@@ -13,6 +14,7 @@
 #include "lua.h"
 #include "lauxlib.h"
 
+#include <halo/lua_check.h>
 #include <halo/lua_sound.h>
 #include <halo/sfxr.h>
 
@@ -24,7 +26,10 @@ static int get_optional_int_field(lua_State *L, int index, const char *field, in
 
 	lua_getfield(L, index, field);
 	if (!lua_isnil(L, -1)) {
-		value = luaL_checkinteger(L, -1);
+		char what[48];
+
+		snprintf(what, sizeof(what), "field '%s'", field);
+		value = halo_lua_check_integer(L, -1, what);
 	}
 	lua_pop(L, 1);
 
@@ -60,7 +65,7 @@ static void lua_sound_read_args(lua_State *L, int options_index, uint32_t *seed,
 
 		lua_getfield(L, options_index, "seed");
 		if (!lua_isnil(L, -1)) {
-			*seed = (uint32_t)luaL_checkinteger(L, -1);
+			*seed = (uint32_t)halo_lua_check_integer(L, -1, "field 'seed'");
 			have_seed = true;
 		}
 		lua_pop(L, 1);

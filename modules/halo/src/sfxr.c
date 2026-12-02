@@ -1053,6 +1053,14 @@ int halo_sfxr_play_named_async(const char *name, uint32_t seed,
 		}
 	}
 
+	/* Name first, then the options: the order halo_sfxr_play_named() checks
+	 * them in, so both report the same error for the same bad call.
+	 */
+	ret = halo_sfxr_preset_from_name(name, &preset);
+	if (ret != 0) {
+		return ret;
+	}
+
 	if (opts.sample_rate != 8000 && opts.sample_rate != 16000) {
 		return -EINVAL;
 	}
@@ -1063,18 +1071,19 @@ int halo_sfxr_play_named_async(const char *name, uint32_t seed,
 		return -EINVAL;
 	}
 
-	ret = halo_sfxr_preset_from_name(name, &preset);
-	if (ret != 0) {
-		return ret;
-	}
-
 	ret = halo_sfxr_make_preset(preset, seed, &params);
 	if (ret != 0) {
 		return ret;
 	}
 
 	k_mutex_lock(&sfxr_async_lock, K_FOREVER);
-	if (sfxr_async_pending || atomic_get(&sfxr_async_active)) {
+	/* Refuse up front when someone else holds the speaker (a frame.speaker
+	 * stream, LE Audio, a synchronous sound), as halo_sfxr_play() does:
+	 * otherwise the worker fails to claim it and nothing plays, after the
+	 * caller was told it would.
+	 */
+	if (sfxr_async_pending || atomic_get(&sfxr_async_active) ||
+	    audio_speaker_is_occupied()) {
 		k_mutex_unlock(&sfxr_async_lock);
 		return -EBUSY;
 	}

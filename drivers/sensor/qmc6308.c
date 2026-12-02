@@ -308,11 +308,10 @@ static int qmc6308_channel_get(const struct device *dev, enum sensor_channel cha
 			       struct sensor_value *val)
 {
 	struct qmc6308_data *data = dev->data;
-	const struct qmc6308_config *cfg = dev->config;
 	double lsb_to_m = 1.0f;
 
-	/* Determine scale factor based on range */
-	switch (cfg->range) {
+	/* Determine scale factor from the range in use, which attr_set can change */
+	switch (data->range) {
 	case QMC6308_RANGE_30GUASS:
 		lsb_to_m = 1000.0f;
 		break;
@@ -408,6 +407,7 @@ static int qmc6308_attr_set(const struct device *dev, enum sensor_channel chan,
 			LOG_ERR("Failed to set range");
 			return ret;
 		}
+		break;
 	default:
 		return -ENOTSUP;
 	}

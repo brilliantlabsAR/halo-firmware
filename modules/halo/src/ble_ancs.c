@@ -938,6 +938,11 @@ static void on_cmd_write_cmp(uint8_t conidx, uint16_t status)
 		fail_status = status;
 	} else if (status_needs_encryption(status)) {
 		fail_status = -EACCES;
+	} else if (status == ATT_ERR_WRITE_NOT_PERMITTED) {
+		/* iOS refuses Control Point writes until the user allows the
+		 * accessory to share notifications (the prompt on the phone)
+		 */
+		fail_status = -EPERM;
 	} else {
 		LOG_WRN("ANCS control point write completed with 0x%04x", status);
 		fail_status = -EIO;
@@ -1400,6 +1405,14 @@ static int ancs_stage_command(const struct ancs_cmd_params *params, uint8_t *con
 	if (ctx.cmd_state != ANCS_CMD_IDLE) {
 		k_mutex_unlock(&ancs_lock);
 		return -EBUSY;
+	}
+	/* Attribute replies arrive on the Data Source, which is only enabled
+	 * while subscribed: without it iOS accepts the request and the reply
+	 * never comes, so fail now rather than after the response timeout.
+	 */
+	if (params->cmd_id != ANCS_CMD_PERFORM_ACTION && ctx.sub_state != ANCS_SUB_SUBSCRIBED) {
+		k_mutex_unlock(&ancs_lock);
+		return -EAGAIN;
 	}
 
 	ctx.cmd_state = ANCS_CMD_WRITING;

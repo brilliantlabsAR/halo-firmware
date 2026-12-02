@@ -134,6 +134,8 @@ static const char *error_to_string(int status)
 		return "too_large";
 	case -EACCES:
 		return "not_encrypted";
+	case -EPERM:
+		return "not_permitted";
 	case -ENOMEM:
 		return "no_memory";
 	default:
@@ -751,6 +753,7 @@ static int lua_ancs_get_notification_attributes(lua_State *L)
 	lua_pushboolean(L, false);
 	lua_pushstring(L, ret == -EBUSY      ? "busy"
 			  : ret == -ENOTCONN ? "unavailable"
+			  : ret == -EAGAIN   ? "not_subscribed"
 					     : "error");
 	return 2;
 }
@@ -774,6 +777,7 @@ static int lua_ancs_get_app_attributes(lua_State *L)
 	lua_pushboolean(L, false);
 	lua_pushstring(L, ret == -EBUSY      ? "busy"
 			  : ret == -ENOTCONN ? "unavailable"
+			  : ret == -EAGAIN   ? "not_subscribed"
 			  : ret == -EINVAL   ? "invalid_app_identifier"
 					     : "error");
 	return 2;

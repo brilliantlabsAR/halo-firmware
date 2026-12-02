@@ -514,6 +514,9 @@ static int lua_speaker_start(lua_State *L)
 	}
 	lua_pop(L, 1);
 
+	if (strcmp(encoder, "pcm") != 0 && strcmp(encoder, "lc3") != 0) {
+		return luaL_error(L, "Encoder must be \"pcm\" or \"lc3\"");
+	}
 	bool use_lc3 = (strcmp(encoder, "lc3") == 0);
 
 	/* sample_rate */
