@@ -11,6 +11,15 @@ release pages and tags are not publicly reachable.
 
 ## [Unreleased]
 
+### Documentation
+
+- `PROTOCOL.md` lists the memory and storage available to Lua apps: about
+  121 KB of `/lfs`, about 690 KB of Lua heap with up to about 448 KB for one
+  allocation (about 267 KB for a string built by `string.rep` or
+  `table.concat`), and the separate 128 KB camera buffer. `LUA_RUNTIME.md` now
+  describes the two heaps Lua allocates from; its old 1.5 MB / 7.5 MB
+  figures were wrong.
+
 ## [0.8.33] - 2026-11-22
 
 ### Fixed

@@ -108,29 +108,72 @@ Consequences worth knowing:
 
 ### Memory Management
 
-Lua runtime uses a custom allocator that routes all allocations through the Halo memory manager:
+The Lua runtime's allocator (`lua_halo_alloc()` in `lua_runtime.c`) routes every
+allocation through the Halo memory manager (`mem_manager.c`) with
+`HALO_MEM_REGION_AUTO`:
 
 ```
-Lua VM Allocation
+Lua VM allocation
         │
         ▼
 lua_halo_alloc()
         │
         ▼
-halo_malloc() / halo_realloc() / halo_free()
+halo_malloc() / halo_realloc() / halo_free()   (HALO_MEM_REGION_AUTO)
         │
-        ▼
-┌─────────────────────────────────┐
-│  Internal SRAM  (1.5MB)         │
-│  External SRAM  (7.5MB)         │
-│  (Auto-selected by allocator)  │
-└─────────────────────────────────┘
+        ├── 1st: internal heap   344 KB  static pool in DTCM
+        │                                (CONFIG_HALO_MEM_INTERNAL_SIZE)
+        │
+        └── 2nd: "external" heap 448 KB  ITCM at 0x10000-0x7FFFF
+                                         (CONFIG_HALO_MEM_EXTERNAL_SRAM_*)
 ```
 
-**Benefits:**
-- Unified memory statistics
-- External SRAM support for large allocations
-- Better control over memory regions
+- **Lua sees one heap.** No Lua API picks a region. `AUTO` tries the internal
+  heap first and falls back to the second heap when internal can't fit the
+  request.
+- **The second heap is on-chip.** The Kconfig names say "external SRAM", but
+  base 0x0 is the M55's 512 KB ITCM. The first 64 KB of ITCM holds the AEC
+  FDAF state (`CONFIG_HALO_MEM_EXTERNAL_SRAM_OFFSET`), and the heap is the
+  448 KB above it. Both heaps are the M55's tightly coupled memories (the
+  internal pool is a static array in DTCM), and no external chip is involved.
+- **Reallocation can move a block between heaps.** A growing block is grown
+  in place when it lives in the internal heap. Otherwise, it is allocated
+  again with `AUTO` (internal first), copied, and the old block is freed. So
+  a block that had spilled into the second heap can come back to internal.
+- **One allocation never spans both heaps.** A single string, table array or
+  buffer must fit in the largest free block of one heap. That limit is far
+  below the 792 KB pool.
+- **Firmware shares the pool.** Firmware modules allocate from the same two
+  heaps, mostly with `AUTO`. The microphone ring buffer
+  (`CONFIG_HALO_LUA_MICROPHONE_RING_BUFFER_SIZE`, 64 KB) is always placed in the
+  second heap while the mic runs, and the SE firmware buffer is always internal.
+
+Measured on a Halo Dev Kit with no app running:
+
+| What | Idle | Microphone running |
+|---|---|---|
+| Free, both heaps | 764,800 B | 673,368 B |
+| Largest free block (the ITCM heap) | 458,640 B | 393,096 B |
+| Largest free block, internal heap | 273,600 B | 248,192 B |
+| Largest `string.rep` result | 273,800 B | 248,192 B |
+| Total that Lua could fill with 16 KB strings | about 689 KB | |
+
+`string.rep`, `table.concat` and `string.format` build their result in a
+`luaL_Buffer` and then copy it into the new string, so both blocks are live
+at once. The largest string they can build is therefore about the internal
+heap's largest block, not the ITCM heap's. `..` creates the result string
+directly, with no separate buffer.
+
+Running out of memory raises an ordinary Lua `not enough memory` error, which
+`pcall` catches. The VM keeps running.
+
+Lua can read its own usage with `collectgarbage("count")` (KB held by the VM).
+`halo_mem_get_stats()` reports per-region totals in C but has no Lua binding,
+so a script can't read the remaining free memory.
+
+The camera's JPEG buffer (`CONFIG_HALO_LUA_CAMERA_JPEG_BUFFER_SIZE`, 128 KB)
+is a static array outside both heaps. A capture doesn't take Lua heap until
+`frame.camera.read()` returns chunks as Lua strings.
 
 ---
 
