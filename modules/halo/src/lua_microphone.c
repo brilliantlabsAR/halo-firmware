@@ -963,7 +963,7 @@ static int lua_microphone_le_audio(lua_State *L)
  */
 static int lua_microphone_read(lua_State *L)
 {
-	size_t len = luaL_checkinteger(L, 1);
+	lua_Integer len = luaL_checkinteger(L, 1);
 	if (mic_state.error_pending) {
 		int err = mic_state.last_error;
 		mic_state.error_pending = false;
@@ -974,7 +974,7 @@ static int lua_microphone_read(lua_State *L)
 		return luaL_error(L, "Microphone read error: %d", err);
 	}
 
-	if (len == 0 || len % 2 != 0) {
+	if (len <= 0 || len % 2 != 0) {
 		return luaL_error(L, "Bytes must be positive and even");
 	}
 	if (len > 4096) {
@@ -995,7 +995,7 @@ static int lua_microphone_read(lua_State *L)
 		return 1;
 	}
 
-	size_t to_read = MIN((size_t)available, len);
+	size_t to_read = MIN((size_t)available, (size_t)len);
 
 	/* PCM only: keep 16-bit sample alignment. LC3: byte-accurate partial reads. */
 	if (!mic_state.use_lc3) {
@@ -1591,17 +1591,19 @@ HALO_LUA_SERVICE_DEFINE(microphone_service, microphone_service_event_handler, NU
  */
 static int lua_microphone_aad_callback(lua_State *L)
 {
-	/* Unregister previous callback */
-	if (mic_state.aad_callback_ref != LUA_NOREF) {
-		luaL_unref(L, LUA_REGISTRYINDEX, mic_state.aad_callback_ref);
-		mic_state.aad_callback_ref = LUA_NOREF;
-	}
 	int threshold_db = 90;
 	int silent_period_ms = 1000;
 
+	/* Validate everything before touching the registered callback, so a call
+	 * that raises leaves the previous one in place.
+	 */
 	if (lua_isnil(L, 1)) {
 		/* Clear callback */
 		audio_aad_set_callback(NULL, 0, 0);
+		if (mic_state.aad_callback_ref != LUA_NOREF) {
+			luaL_unref(L, LUA_REGISTRYINDEX, mic_state.aad_callback_ref);
+			mic_state.aad_callback_ref = LUA_NOREF;
+		}
 	} else if (lua_isfunction(L, 1)) {
 		audio_aad_get_current_settings(&threshold_db, &silent_period_ms);
 		/* Get optional threshold parameter (defaults to 90 dB) */
@@ -1622,7 +1624,10 @@ static int lua_microphone_aad_callback(lua_State *L)
 			}
 		}
 
-		/* Register new callback */
+		/* Replace the previous callback */
+		if (mic_state.aad_callback_ref != LUA_NOREF) {
+			luaL_unref(L, LUA_REGISTRYINDEX, mic_state.aad_callback_ref);
+		}
 		lua_pushvalue(L, 1);
 		mic_state.aad_callback_ref = luaL_ref(L, LUA_REGISTRYINDEX);
 
@@ -1630,7 +1635,7 @@ static int lua_microphone_aad_callback(lua_State *L)
 		LOG_DBG("AAD callback registered: threshold=%d dB, silent_period=%d ms",
 			threshold_db, silent_period_ms);
 	} else {
-		return luaL_error(L, "Expected function or nil");
+		return luaL_error(L, "expected function or nil");
 	}
 
 	return 0;
