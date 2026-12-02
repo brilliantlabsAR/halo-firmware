@@ -15,6 +15,7 @@
 
 #include <drivers/bma580_sensor.h>
 
+#include <halo/lua_check.h>
 #include <halo/lua_imu.h>
 #include <halo/lua_service.h>
 #include <halo/lua_runtime.h>
@@ -765,7 +766,7 @@ static int lua_imu_tap_config(lua_State *L)
 
 	lua_getfield(L, 1, "mode");
 	if (!lua_isnil(L, -1)) {
-		v.val1 = luaL_checkoption(L, -1, NULL, tap_mode_names);
+		v.val1 = halo_lua_check_option(L, -1, "field 'mode'", tap_mode_names);
 		ret = sensor_attr_set(imu_state.accel_dev, SENSOR_CHAN_ACCEL_XYZ,
 				      (enum sensor_attribute)BMA580_ATTR_TAP_MODE, &v);
 		if (ret < 0) {
@@ -776,7 +777,7 @@ static int lua_imu_tap_config(lua_State *L)
 
 	lua_getfield(L, 1, "axis");
 	if (!lua_isnil(L, -1)) {
-		v.val1 = luaL_checkoption(L, -1, NULL, tap_axis_names);
+		v.val1 = halo_lua_check_option(L, -1, "field 'axis'", tap_axis_names);
 		ret = sensor_attr_set(imu_state.accel_dev, SENSOR_CHAN_ACCEL_XYZ,
 				      (enum sensor_attribute)BMA580_ATTR_TAP_AXIS, &v);
 		if (ret < 0) {

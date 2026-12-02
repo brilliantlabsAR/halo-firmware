@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <stdio.h>
 #include <string.h>
 #include <strings.h>
 #include <stdlib.h>
@@ -17,6 +18,7 @@
 #include "lua.h"
 #include "lauxlib.h"
 
+#include <halo/lua_check.h>
 #include <halo/lua_display.h>
 #include <halo/lua_service.h>
 #include <halo/lua_runtime.h>
@@ -1215,7 +1217,10 @@ static int lua_display_draw_polygon(lua_State *L)
 	int points[64];
 	for (int i = 0; i < count; ++i) {
 		lua_rawgeti(L, 1, i + 1);
-		int coord = luaL_checkinteger(L, -1);
+		char what[32];
+
+		snprintf(what, sizeof(what), "point %d", i + 1);
+		int coord = halo_lua_check_integer(L, -1, what);
 		lua_pop(L, 1);
 		if (coord < 1) coord = 1;
 		points[i] = coord - 1;

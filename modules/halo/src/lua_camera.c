@@ -15,6 +15,7 @@
 #include "lua.h"
 #include "lauxlib.h"
 
+#include <halo/lua_check.h>
 #include <halo/lua_camera.h>
 #include <halo/lua_service.h>
 #include <halo/lua_runtime.h>
@@ -821,7 +822,7 @@ static int lua_camera_capture(lua_State *L)
 
 	/* Parse resolution option */
 	if (lua_getfield(L, 1, "resolution") != LUA_TNIL) {
-		resolution = luaL_checkinteger(L, -1);
+		resolution = halo_lua_check_integer(L, -1, "field 'resolution'");
 		lua_pop(L, 1);
 
 		if (resolution != 640) {
@@ -831,7 +832,7 @@ static int lua_camera_capture(lua_State *L)
 
 	/* Parse quality option */
 	if (lua_getfield(L, 1, "quality") != LUA_TNIL) {
-		const char *string = luaL_checkstring(L, -1);
+		const char *string = halo_lua_check_string(L, -1, "field 'quality'");
 		lua_pop(L, 1);
 
 		/* Maps to the JPEG encoder's quantization scaling
