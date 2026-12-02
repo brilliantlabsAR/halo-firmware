@@ -19,7 +19,8 @@ LOG_MODULE_REGISTER(lua_version, CONFIG_HALO_LOG_LEVEL);
  *   frame.HARDWARE_VERSION - Board name (e.g., "halo")
  *   frame.FIRMWARE_VERSION - App version string (e.g., "1.0.0")
  *   frame.GIT_TAG          - Git build version
- *   frame.SE_REVISION      - Secure Enclave firmware revision (lazy loaded via frame.get_se_revision())
+ *
+ * frame.SE_REVISION is no longer set; use frame.get_se_revision().
  */
 void halo_lua_load_version_info(lua_State *L)
 {

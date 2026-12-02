@@ -14,10 +14,9 @@
  * - frame.HARDWARE_VERSION: Board name
  * - frame.FIRMWARE_VERSION: Application version
  * - frame.GIT_TAG: Build tag
- * - frame.SE_REVISION: (deprecated, use frame.get_se_revision() instead)
  * 
- * Note: SE_REVISION is no longer populated at initialization time to avoid
- * performance overhead. Use frame.get_se_revision() to retrieve it on demand.
+ * frame.SE_REVISION is no longer set (it reads nil); use
+ * frame.get_se_revision() to query the revision on demand.
  * 
  * @param L Lua state
  */
