@@ -184,8 +184,9 @@ This firmware provides a subset of standard Lua functions and Halo-specific APIs
 The heap is two on-chip regions that Lua sees as one, so many objects can add
 up to more than one region holds, but no single object can be larger than the
 largest free block of either one (see
-[LUA_RUNTIME.md](LUA_RUNTIME.md#memory-management)). `collectgarbage("count")`
-reports only what the Lua VM holds (in KB), not the memory left. To move large
+[LUA_RUNTIME.md](LUA_RUNTIME.md#memory-management)). `frame.memory()` reports
+the memory left and the largest allocation that would succeed now;
+`collectgarbage("count")` reports only what the Lua VM holds (in KB). To move large
 data such as a camera image, read and send it in chunks of
 `frame.bluetooth.max_length()` bytes rather than building one large string.
 A capture can be streamed to the host without touching `/lfs`.
@@ -216,6 +217,7 @@ System-level service APIs.
 | `charge([enable])` | `[enable: boolean]` | `nil` | Control battery charging |
 | `wakeup_source()` | None | `string` | Get wakeup source |
 | `get_eui()` | None | `string` | Get device EUI-64 address |
+| `memory()` | None | `table` | Get free memory and the largest allocatable block |
 
 #### `frame.HARDWARE_VERSION`
 
@@ -408,6 +410,37 @@ Get the device EUI-64 address.
   ```lua
   local eui = frame.get_eui()
   print("Device EUI: " .. eui)
+  ```
+
+#### `frame.memory()`
+
+Reports the memory left on the heap that Lua and the firmware share. Lua
+allocates from two on-chip heaps but sees them as one, so the numbers that
+matter are the free total and `largest`, the biggest single allocation that
+would succeed now. One allocation never spans the two heaps, so `largest` is
+usually much smaller than `free`.
+
+- **Parameters:** None
+- **Returns:** `table`, all values in bytes:
+  - `total`, `free`: both heaps together
+  - `largest`: the largest single allocation that would succeed now
+  - `peak`: the most memory in use at once since boot
+  - `lua`: memory held by the Lua VM (the same as `collectgarbage("count") * 1024`)
+  - `regions`: `internal` and `itcm`, each with `total`, `free`, `largest` and `peak`
+- **Notes:**
+  - Every value is a snapshot, because firmware tasks allocate at the same time.
+    Features such as the microphone take memory while they run.
+  - Garbage Lua hasn't collected yet counts as used. Call `collectgarbage()`
+    first to see what is really free.
+  - Building a string with `string.rep`, `table.concat` or `string.format`
+    needs the build buffer and the result at the same time, so the largest
+    string these can build is smaller than `largest`.
+  - A call takes about 0.5 ms. Use it to check memory occasionally, not every frame.
+- **Example:**
+  ```lua
+  collectgarbage()
+  local m = frame.memory()
+  print(m.free, m.largest, m.regions.internal.free, m.regions.itcm.free)
   ```
 
 #### `frame.light_sleep([seconds])`

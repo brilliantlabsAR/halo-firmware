@@ -11,6 +11,12 @@ release pages and tags are not publicly reachable.
 
 ## [Unreleased]
 
+### Added
+
+- `frame.memory()` reports the memory left for Lua apps: free bytes and the
+  largest single allocation that would succeed, across both heaps and per
+  heap, plus peak use since boot and the Lua VM's own usage.
+
 ### Documentation
 
 - `PROTOCOL.md` lists the memory and storage available to Lua apps: about

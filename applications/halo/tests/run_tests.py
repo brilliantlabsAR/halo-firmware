@@ -74,6 +74,7 @@ MANIFEST = {
                                            note="installs its own main.lua, then restores "
                                                 "the original in a finally block"),
     "test_file_api.py":               dict(timeout=120, tags={"auto"}),
+    "test_memory.py":                 dict(timeout=120, tags={"auto"}),
     "test_bluetooth_throughput.py":   dict(timeout=90,  tags={"auto"},
                                            note="measures for --duration (default 20 s)"),
     "test_light_sleep.py":            dict(timeout=120, tags={"auto"},

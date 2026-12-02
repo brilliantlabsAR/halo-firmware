@@ -167,9 +167,15 @@ directly, with no separate buffer.
 Running out of memory raises an ordinary Lua `not enough memory` error, which
 `pcall` catches. The VM keeps running.
 
-Lua can read its own usage with `collectgarbage("count")` (KB held by the VM).
-`halo_mem_get_stats()` reports per-region totals in C but has no Lua binding,
-so a script can't read the remaining free memory.
+`frame.memory()` (`lua_system.c`) gives Lua the free bytes, the largest
+allocation that would succeed, and the peak, for both heaps together and for
+each, from `halo_mem_get_stats()`. sys_heap has no largest-free-block query,
+so `heap_largest_free()` in `mem_manager.c` finds it by binary search with
+trial allocations, each under its own short lock (about 0.5 ms per
+`frame.memory()` call). Peaks are tracked by the memory manager on every
+allocation rather than read from sys_heap's `max_allocated_bytes`, which those
+trial allocations would raise. `collectgarbage("count")` remains the VM's own
+usage (in KB).
 
 The camera's JPEG buffer (`CONFIG_HALO_LUA_CAMERA_JPEG_BUFFER_SIZE`, 128 KB)
 is a static array outside both heaps. A capture doesn't take Lua heap until

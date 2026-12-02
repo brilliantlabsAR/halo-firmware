@@ -29,7 +29,46 @@ static struct {
 	uint8_t *external_mem;
 	size_t external_size;
 #endif
+
+#if defined(CONFIG_HALO_MEM_MANAGER_STATS)
+	/* Peak usage, tracked here instead of read from sys_heap's
+	 * max_allocated_bytes: the trial allocations in heap_largest_free()
+	 * would raise that. total_peak is the peak of the two heaps' sum. */
+	size_t internal_peak;
+	size_t external_peak;
+	size_t total_peak;
+#endif
 } mem_ctx;
+
+#if defined(CONFIG_HALO_MEM_MANAGER_STATS)
+static size_t heap_allocated(struct sys_heap *heap)
+{
+	struct sys_memory_stats stats;
+
+	sys_heap_runtime_stats_get(heap, &stats);
+	return stats.allocated_bytes;
+}
+
+/* Call with mem_ctx.lock held, after an allocation or reallocation */
+static inline void note_usage_locked(void)
+{
+	size_t internal = heap_allocated(&mem_ctx.internal_heap);
+	size_t external = 0;
+
+#if defined(CONFIG_HALO_MEM_USE_EXTERNAL_SRAM)
+	if (mem_ctx.external_mem != NULL && mem_ctx.external_size > 0) {
+		external = heap_allocated(&mem_ctx.external_heap);
+	}
+#endif
+	mem_ctx.internal_peak = MAX(mem_ctx.internal_peak, internal);
+	mem_ctx.external_peak = MAX(mem_ctx.external_peak, external);
+	mem_ctx.total_peak = MAX(mem_ctx.total_peak, internal + external);
+}
+#else
+static inline void note_usage_locked(void)
+{
+}
+#endif
 
 /* sys_heap is not thread-safe (k_heap is the locked wrapper). halo_malloc()
  * and halo_free() are called from the Lua REPL thread (the Lua allocator),
@@ -41,6 +80,9 @@ static inline void *heap_alloc_locked(struct sys_heap *heap, size_t size)
 	k_spinlock_key_t key = k_spin_lock(&mem_ctx.lock);
 	void *ptr = sys_heap_alloc(heap, size);
 
+	if (ptr) {
+		note_usage_locked();
+	}
 	k_spin_unlock(&mem_ctx.lock, key);
 	return ptr;
 }
@@ -67,9 +109,57 @@ static inline void *heap_realloc_locked(struct sys_heap *heap, void *ptr, size_t
 	k_spinlock_key_t key = k_spin_lock(&mem_ctx.lock);
 	void *new_ptr = sys_heap_realloc(heap, ptr, size);
 
+	if (new_ptr) {
+		note_usage_locked();
+	}
 	k_spin_unlock(&mem_ctx.lock, key);
 	return new_ptr;
 }
+
+#if defined(CONFIG_HALO_MEM_MANAGER_STATS)
+/* Largest block sys_heap_alloc() would return right now, found by binary
+ * search with trial allocations. sys_heap has no query for it, and walking
+ * its free lists would mean reaching into lib/heap internals. Each probe
+ * takes the lock on its own, so interrupts stay masked for one alloc/free
+ * at a time rather than the whole search. */
+static size_t heap_largest_free(struct sys_heap *heap, size_t free_bytes)
+{
+	size_t lo = 0;          /* known to fit */
+	size_t hi = free_bytes; /* nothing larger can fit */
+
+	while (lo < hi) {
+		size_t mid = lo + (hi - lo + 1) / 2;
+		k_spinlock_key_t key = k_spin_lock(&mem_ctx.lock);
+		void *ptr = sys_heap_alloc(heap, mid);
+
+		if (ptr) {
+			sys_heap_free(heap, ptr);
+		}
+		k_spin_unlock(&mem_ctx.lock, key);
+
+		if (ptr) {
+			lo = mid;
+		} else {
+			hi = mid - 1;
+		}
+	}
+
+	return lo;
+}
+
+static void heap_fill_stats(struct sys_heap *heap, size_t total, size_t peak,
+			    halo_mem_stats_t *stats)
+{
+	struct sys_memory_stats heap_stats;
+
+	sys_heap_runtime_stats_get(heap, &heap_stats);
+	stats->total_size = total;
+	stats->used_size = heap_stats.allocated_bytes;
+	stats->free_size = heap_stats.free_bytes;
+	stats->largest_free = heap_largest_free(heap, heap_stats.free_bytes);
+	stats->peak_size = peak;
+}
+#endif
 
 int halo_mem_init(void)
 {
@@ -304,50 +394,36 @@ int halo_mem_get_stats(halo_mem_region_t region, halo_mem_stats_t *stats)
 
 #if defined(CONFIG_HALO_MEM_MANAGER_STATS)
 	switch (region) {
-	case HALO_MEM_REGION_INTERNAL: {
-		struct sys_memory_stats heap_stats;
-		sys_heap_runtime_stats_get(&mem_ctx.internal_heap, &heap_stats);
-
-		stats->total_size = mem_ctx.internal_size;
-		stats->used_size = heap_stats.allocated_bytes;
-		stats->free_size = heap_stats.free_bytes;
-		stats->max_block_size = heap_stats.max_allocated_bytes;
+	case HALO_MEM_REGION_INTERNAL:
+		heap_fill_stats(&mem_ctx.internal_heap, mem_ctx.internal_size,
+				mem_ctx.internal_peak, stats);
 		break;
-	}
 
 #if defined(CONFIG_HALO_MEM_USE_EXTERNAL_SRAM)
-	case HALO_MEM_REGION_EXTERNAL: {
-		struct sys_memory_stats heap_stats;
-		sys_heap_runtime_stats_get(&mem_ctx.external_heap, &heap_stats);
-
-		stats->total_size = mem_ctx.external_size;
-		stats->used_size = heap_stats.allocated_bytes;
-		stats->free_size = heap_stats.free_bytes;
-		stats->max_block_size = heap_stats.max_allocated_bytes;
+	case HALO_MEM_REGION_EXTERNAL:
+		if (mem_ctx.external_mem != NULL && mem_ctx.external_size > 0) {
+			heap_fill_stats(&mem_ctx.external_heap, mem_ctx.external_size,
+					mem_ctx.external_peak, stats);
+		}
 		break;
-	}
 #endif
 
 	case HALO_MEM_REGION_AUTO:
 	default: {
 		/* Combined stats from both regions */
-		struct sys_memory_stats internal_stats;
-		sys_heap_runtime_stats_get(&mem_ctx.internal_heap, &internal_stats);
-
-		stats->total_size = mem_ctx.internal_size;
-		stats->used_size = internal_stats.allocated_bytes;
-		stats->free_size = internal_stats.free_bytes;
-		stats->max_block_size = internal_stats.max_allocated_bytes;
+		heap_fill_stats(&mem_ctx.internal_heap, mem_ctx.internal_size,
+				mem_ctx.total_peak, stats);
 
 #if defined(CONFIG_HALO_MEM_USE_EXTERNAL_SRAM)
-		struct sys_memory_stats external_stats;
-		sys_heap_runtime_stats_get(&mem_ctx.external_heap, &external_stats);
+		if (mem_ctx.external_mem != NULL && mem_ctx.external_size > 0) {
+			halo_mem_stats_t external;
 
-		stats->total_size += mem_ctx.external_size;
-		stats->used_size += external_stats.allocated_bytes;
-		stats->free_size += external_stats.free_bytes;
-		if (external_stats.max_allocated_bytes > stats->max_block_size) {
-			stats->max_block_size = external_stats.max_allocated_bytes;
+			heap_fill_stats(&mem_ctx.external_heap, mem_ctx.external_size, 0,
+					&external);
+			stats->total_size += external.total_size;
+			stats->used_size += external.used_size;
+			stats->free_size += external.free_size;
+			stats->largest_free = MAX(stats->largest_free, external.largest_free);
 		}
 #endif
 		break;
