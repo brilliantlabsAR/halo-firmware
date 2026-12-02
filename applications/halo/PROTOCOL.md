@@ -202,8 +202,7 @@ System-level service APIs.
 | `HARDWARE_VERSION` | None | `string` | Get hardware version info (constant) |
 | `FIRMWARE_VERSION` | None | `string` | Get firmware version info (constant) |
 | `GIT_TAG` | None | `string` | Get build version info (constant) |
-| `SE_REVISION` | None | `string` | Get Secure Enclave firmware revision (constant) |
-| `get_se_revision()` | None | `string` | Get Secure Enclave firmware revision (lazy loaded) |
+| `get_se_revision()` | None | `string` | Get Secure Enclave firmware revision |
 | `sleep([seconds])` | `[seconds: number]` | `nil` | Sleep or enter deep sleep |
 | `light_sleep([seconds])` | `[seconds: number]` | `nil` | Enter light sleep mode |
 | `standby([seconds])` | `[seconds: number]` | `nil` | Enter standby sleep mode |
@@ -249,20 +248,12 @@ System-level service APIs.
   -- Output: c3b76c2212a7
   ```
 
-#### `frame.SE_REVISION`
-
-- **Parameters:** None
-- **Returns:** `string` - Secure Enclave firmware revision
-- **Example:**
-  ```lua
-  print(frame.SE_REVISION)
-  -- Output: SE firmware revision string
-  ```
-
 #### `frame.get_se_revision()`
 
+Queries the Secure Enclave on each call. This replaces the old `frame.SE_REVISION` constant, which firmware no longer sets (it reads `nil`).
+
 - **Parameters:** None
-- **Returns:** `string` - Secure Enclave firmware revision (lazy loaded)
+- **Returns:** `string` - Secure Enclave firmware revision, or `"unknown"` if the query fails
 - **Example:**
   ```lua
   print(frame.get_se_revision())

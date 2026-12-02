@@ -357,8 +357,8 @@ static int lua_ship_mode(lua_State *L)
  * @brief Lua: frame.get_se_revision()
  *
  * Get Secure Enclave firmware revision. This function performs the actual
- * service call to retrieve the revision, unlike the deprecated SE_REVISION
- * field which was loaded at initialization time.
+ * service call to retrieve the revision on each call. It replaces the
+ * frame.SE_REVISION field, which is no longer set.
  *
  * Example:
  *   local revision = frame.get_se_revision()
