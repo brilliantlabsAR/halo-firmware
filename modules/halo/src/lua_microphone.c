@@ -628,6 +628,9 @@ static int lua_microphone_start(lua_State *L)
 	}
 	lua_pop(L, 1);
 
+	if (strcmp(encoder, "pcm") != 0 && strcmp(encoder, "lc3") != 0) {
+		return luaL_error(L, "Encoder must be \"pcm\" or \"lc3\"");
+	}
 	mic_state.use_lc3 = (strcmp(encoder, "lc3") == 0);
 
 	lua_getfield(L, 1, "sample_rate");
@@ -658,6 +661,10 @@ static int lua_microphone_start(lua_State *L)
 		channels = lua_tointeger(L, -1);
 	}
 	lua_pop(L, 1);
+
+	if (channels < 1 || channels > MAX_MIC_CHANNELS) {
+		return luaL_error(L, "Channels must be 1 or 2");
+	}
 
 	lua_getfield(L, 1, "gain");
 	if (lua_isnumber(L, -1)) {
