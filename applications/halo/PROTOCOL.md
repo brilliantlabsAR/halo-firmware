@@ -2205,7 +2205,7 @@ Gets the logical display height (after rotation if enabled).
 
 #### `frame.display.set_pan(x, y)`
 
-Sets the display pan/shift offset to move content within a [-50, 50] pixel range from center.
+Sets the display pan/shift offset to move content within a [-50, 50] pixel range from center. Values outside the range are clamped to it, and `get_pan()` returns the clamped values.
 
 - **Parameters:**
   - `x`: Horizontal pan offset (-50 to +50)

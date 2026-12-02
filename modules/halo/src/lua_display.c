@@ -1345,8 +1345,13 @@ static int lua_display_height(lua_State *L)
  */
 static int lua_display_set_pan(lua_State *L)
 {
-	int8_t x_offset = luaL_checkinteger(L, 1);
-	int8_t y_offset = luaL_checkinteger(L, 2);
+	/* Clamp to the panel's [-50, 50] range before narrowing to int8_t, so
+	 * the stored value is the one in use (200 used to wrap to -56).
+	 */
+	lua_Integer x = luaL_checkinteger(L, 1);
+	lua_Integer y = luaL_checkinteger(L, 2);
+	int8_t x_offset = (int8_t)CLAMP(x, -50, 50);
+	int8_t y_offset = (int8_t)CLAMP(y, -50, 50);
 
 	if (!display_state.initialized) {
 		return luaL_error(L, "Display not initialized");
