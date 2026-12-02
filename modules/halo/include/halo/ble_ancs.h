@@ -128,7 +128,8 @@ struct halo_ancs_attr {
  * @brief Result of a Get Notification Attributes request
  *
  * status: 0 on success, HALO_ANCS_ERR_* (positive) on an ANCS control
- * point error, or a negative errno (-ETIMEDOUT, -ENOTCONN, -EMSGSIZE).
+ * point error, or a negative errno (-ETIMEDOUT, -ENOTCONN, -EMSGSIZE,
+ * -EACCES link not encrypted, -EPERM notification sharing not allowed).
  * Attributes the phone reports as unavailable have length 0.
  */
 struct halo_ancs_attr_result {
@@ -235,7 +236,8 @@ bool halo_ble_ancs_is_subscribed(void);
  * @param uid Notification UID from a Notification Source event
  * @param req Attributes to request
  * @return 0 on success, -EBUSY if a command is in flight, -ENOTCONN if
- *         ANCS is not available/subscribable, other negative errno on error
+ *         ANCS is not available, -EAGAIN if not subscribed (the reply
+ *         would never arrive), other negative errno on error
  */
 int halo_ble_ancs_get_notification_attrs(uint32_t uid,
 					 const struct halo_ancs_attr_request *req);
@@ -247,7 +249,7 @@ int halo_ble_ancs_get_notification_attrs(uint32_t uid,
  *
  * @param app_id App bundle identifier (NUL-terminated,
  *               e.g. "com.apple.MobileSMS")
- * @return 0 on success, -EBUSY/-ENOTCONN/-EINVAL on failure
+ * @return 0 on success, -EBUSY/-ENOTCONN/-EAGAIN (not subscribed)/-EINVAL on failure
  */
 int halo_ble_ancs_get_app_attrs(const char *app_id);
 
@@ -258,7 +260,7 @@ int halo_ble_ancs_get_app_attrs(const char *app_id);
  *
  * @param uid Notification UID
  * @param action_id HALO_ANCS_ACTION_POSITIVE or HALO_ANCS_ACTION_NEGATIVE
- * @return 0 on success, -EBUSY/-ENOTCONN/-EINVAL on failure
+ * @return 0 on success, -EBUSY/-ENOTCONN/-EAGAIN (not subscribed)/-EINVAL on failure
  */
 int halo_ble_ancs_perform_action(uint32_t uid, uint8_t action_id);
 

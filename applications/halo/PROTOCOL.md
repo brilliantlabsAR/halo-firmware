@@ -2585,8 +2585,10 @@ Registers or clears the callback that receives
   - `uid`: `number` - the requested notification UID
   - `error`: `string` - present only on failure: `"invalid_parameter"` (the
     notification no longer exists), `"timeout"`, `"disconnected"`,
-    `"too_large"`, `"not_encrypted"`, `"unknown_command"`,
-    `"invalid_command"`, `"action_failed"` or `"error"`
+    `"too_large"`, `"not_encrypted"`, `"not_permitted"` (the user has not
+    allowed this device to share notifications; iOS shows the prompt on the
+    phone), `"unknown_command"`, `"invalid_command"`, `"action_failed"` or
+    `"error"`
   - On success, one field per requested attribute (absent if the phone
     reports the attribute as unavailable):
     - `app_identifier`: `string` - bundle id, e.g. `"com.apple.MobileSMS"`
@@ -2694,7 +2696,9 @@ be in flight at a time.
 - **Returns:**
   - `true` if the request was sent
   - `false, reason` on failure: `"busy"` (a request is already in flight),
-    `"unavailable"` (no ANCS) or `"error"`
+    `"unavailable"` (no ANCS), `"not_subscribed"` (no `notification_callback`
+    is registered, or the subscription has not completed: replies arrive only
+    while subscribed) or `"error"`
 - **Errors:**
   - Throws an error if `options` is given but selects no attributes
 - **Example:**
@@ -2717,7 +2721,7 @@ to the `app_attributes_callback`.
   - `app_id`: `string` - app bundle identifier (as returned in the
     `app_identifier` notification attribute)
 - **Returns:** `true`, or `false, reason` (`"busy"`, `"unavailable"`,
-  `"invalid_app_identifier"`, `"error"`)
+  `"not_subscribed"`, `"invalid_app_identifier"`, `"error"`)
 - **Example:**
   ```lua
   frame.ancs.app_attributes_callback(function(result)
