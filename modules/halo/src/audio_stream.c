@@ -698,6 +698,15 @@ bool audio_speaker_check_owner(audio_speaker_t *spk, audio_owner_t expected_owne
 	return result;
 }
 
+bool audio_speaker_is_occupied(void)
+{
+	k_mutex_lock(&speaker_lock, K_FOREVER);
+	bool result = speaker_singleton.is_initialized;
+	k_mutex_unlock(&speaker_lock);
+
+	return result;
+}
+
 /* ============================================================================
  * Microphone Hardware Implementation
  * ============================================================================ */

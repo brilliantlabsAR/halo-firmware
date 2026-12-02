@@ -314,6 +314,15 @@ void audio_speaker_destroy(audio_speaker_t *spk);
  */
 bool audio_speaker_check_owner(audio_speaker_t *spk, audio_owner_t expected_owner);
 
+/**
+ * @brief Check whether any owner currently holds the speaker
+ *
+ * A snapshot: the speaker can be claimed or released right after it returns.
+ *
+ * @return true if audio_speaker_init() would refuse a non-LE Audio owner now
+ */
+bool audio_speaker_is_occupied(void);
+
 /* ============================================================================
  * Microphone Hardware API
  * ============================================================================ */
