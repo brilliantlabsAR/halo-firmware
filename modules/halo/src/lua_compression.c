@@ -17,11 +17,24 @@
 
 LOG_MODULE_REGISTER(lua_compression, CONFIG_HALO_LOG_LEVEL);
 
-/* LZ4 Frame format magic numbers */
+/* LZ4 frame format (https://github.com/lz4/lz4/blob/dev/doc/lz4_Frame_format.md) */
 #define LZ4F_MAGICNUMBER         0x184D2204U
 #define LZ4F_MAGIC_SKIPPABLE     0x184D2A50U
-#define LZ4F_MIN_HEADER_SIZE     5
-#define LZ4F_HEADER_SIZE_MIN     7
+#define LZ4F_MIN_HEADER_SIZE     7          /* magic + FLG + BD + HC */
+
+#define LZ4F_FLG_VERSION_MASK    0xC0
+#define LZ4F_FLG_VERSION_01      0x40
+#define LZ4F_FLG_BLOCK_INDEP     BIT(5)
+#define LZ4F_FLG_BLOCK_CHECKSUM  BIT(4)
+#define LZ4F_FLG_CONTENT_SIZE    BIT(3)
+#define LZ4F_FLG_CONTENT_CHKSUM  BIT(2)
+#define LZ4F_FLG_DICT_ID         BIT(0)
+
+#define LZ4F_BLOCK_UNCOMPRESSED  0x80000000U
+
+/* Errors that are not errno values, kept from the original decoder */
+#define LZ4F_ERR_TRUNCATED       (-20)
+#define LZ4F_ERR_BAD_MAGIC       (-21)
 
 /**
  * @brief Compression callback state
@@ -46,41 +59,6 @@ static uint32_t read_le32(const void *src)
 	const uint8_t *p = (const uint8_t *)src;
 	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | 
 	       ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-}
-
-/**
- * @brief Get LZ4 frame header size
- * 
- * @param src Source data
- * @param src_size Source data size
- * @return Header size, or negative error code
- */
-static int get_header_size(const void *src, size_t src_size)
-{
-	/* Check minimum size */
-	if (src_size < LZ4F_MIN_HEADER_SIZE) {
-		return -20;
-	}
-
-	uint32_t magic = read_le32(src);
-
-	/* Check for skippable frame */
-	if ((magic & 0xFFFFFFF0U) == LZ4F_MAGIC_SKIPPABLE) {
-		return 8;
-	}
-
-	/* Verify magic number */
-	if (magic != LZ4F_MAGICNUMBER) {
-		return -21;
-	}
-
-	/* Parse frame header */
-	const uint8_t *p = (const uint8_t *)src;
-	uint8_t flg = p[4];
-	uint32_t content_size_flag = (flg >> 3) & 0x01;
-	uint32_t dict_id_flag = flg & 0x01;
-
-	return LZ4F_HEADER_SIZE_MIN + (content_size_flag ? 8 : 0) + (dict_id_flag ? 4 : 0);
 }
 
 /**
@@ -114,79 +92,189 @@ static int process_decompressed_block(void *context, void *data, size_t data_siz
 }
 
 /**
- * @brief Decompress LZ4 compressed data
- * 
+ * @brief Decompress LZ4 frame data
+ *
+ * Decodes one or more concatenated LZ4 frames, skipping skippable frames.
+ * Compressed and stored (uncompressed) blocks are supported, block and content
+ * checksums are skipped (not verified), and linked blocks may refer back into
+ * the previous block. Every frame must end with its end mark.
+ *
  * @param dest_size Destination block size
  * @param source Compressed source data
  * @param source_size Compressed data size
  * @param callback Callback function for each decompressed block; a
  *                 non-zero return stops decoding with -ECANCELED
  * @param context Callback context
- * @return 0 on success, negative error code on failure
+ * @return 0 on success, negative error code on failure:
+ *         -20 truncated data, -21 not an LZ4 frame, -EINVAL corrupt data,
+ *         -ENOTSUP unsupported frame (version or dictionary id),
+ *         -ENOMEM no buffer, -ECANCELED stopped by the callback
  */
 static int decompress_lz4(size_t dest_size, const void *source, size_t source_size,
                           int (*callback)(void *, void *, size_t), void *context)
 {
+	const uint8_t *p = source;
+	const uint8_t *end = p + source_size;
+	char *output = NULL;
+	size_t output_size = 0;
 	int status = 0;
 
-	/* Get frame header size */
-	int header_size = get_header_size(source, source_size);
-	if (header_size < 0) {
-		LOG_ERR("Invalid LZ4 frame header: %d", header_size);
-		return header_size;
+	if (source_size < 4) {
+		return LZ4F_ERR_TRUNCATED;
 	}
 
-	/* Allocate output buffer using halo memory manager */
-	char *output = halo_malloc(dest_size, HALO_MEM_REGION_AUTO);
-	if (!output) {
-		LOG_ERR("Failed to allocate %u bytes for decompression", dest_size);
-		return -ENOMEM;
-	}
+	bool decoded_frame = false;
 
-	/* Process blocks */
-	const char *block_ptr = (const char *)source + header_size;
-	const char *source_end = (const char *)source + source_size;
+	while (status == 0 && p < end) {
+		uint32_t magic = (end - p >= 4) ? read_le32(p) : 0;
 
-	while (block_ptr < source_end) {
-		/* Check remaining space */
-		if (block_ptr + 4 > source_end) {
-			LOG_WRN("Incomplete block header at end of data");
+		/* Ignore trailing bytes after a complete frame, as the lz4 tool does */
+		if (decoded_frame && magic != LZ4F_MAGICNUMBER &&
+		    (magic & 0xFFFFFFF0U) != LZ4F_MAGIC_SKIPPABLE) {
+			LOG_WRN("Ignoring %u trailing bytes after the LZ4 frame", end - p);
+			break;
+		}
+		if (end - p < 4) {
+			status = LZ4F_ERR_TRUNCATED;
 			break;
 		}
 
-		/* Read block size (little-endian) */
-		uint32_t block_size = read_le32(block_ptr);
+		/* Skippable frame: magic, 4-byte length, user data */
+		if ((magic & 0xFFFFFFF0U) == LZ4F_MAGIC_SKIPPABLE) {
+			if (end - p < 8 || (size_t)(end - p - 8) < read_le32(p + 4)) {
+				status = LZ4F_ERR_TRUNCATED;
+				break;
+			}
+			p += 8 + read_le32(p + 4);
+			continue;
+		}
 
-		/* End of frame marker */
-		if (block_size == 0) {
-			status = 0;
+		if (magic != LZ4F_MAGICNUMBER) {
+			status = LZ4F_ERR_BAD_MAGIC;
 			break;
 		}
 
-		/* Check block size validity */
-		if (block_ptr + 4 + block_size > source_end) {
-			LOG_ERR("Block size %u exceeds remaining data", block_size);
-			status = -EINVAL;
+		if (end - p < LZ4F_MIN_HEADER_SIZE) {
+			status = LZ4F_ERR_TRUNCATED;
 			break;
 		}
 
-		/* Decompress block */
-		status = LZ4_decompress_safe(block_ptr + 4, output, 
-		                              block_size, dest_size);
+		uint8_t flg = p[4];
+		size_t header_size = LZ4F_MIN_HEADER_SIZE +
+				     ((flg & LZ4F_FLG_CONTENT_SIZE) ? 8 : 0) +
+				     ((flg & LZ4F_FLG_DICT_ID) ? 4 : 0);
 
-		if (status <= 0) {
-			LOG_ERR("LZ4_decompress_safe failed: %d", status);
+		if ((size_t)(end - p) < header_size) {
+			status = LZ4F_ERR_TRUNCATED;
+			break;
+		}
+		if ((flg & LZ4F_FLG_VERSION_MASK) != LZ4F_FLG_VERSION_01 ||
+		    (flg & LZ4F_FLG_DICT_ID)) {
+			LOG_ERR("Unsupported LZ4 frame (FLG 0x%02x)", flg);
+			status = -ENOTSUP;
 			break;
 		}
 
-		/* Call callback with decompressed data */
-		if (callback(context, output, status) != 0) {
-			status = -ECANCELED;
-			break;
+		bool linked = !(flg & LZ4F_FLG_BLOCK_INDEP);
+		size_t block_checksum = (flg & LZ4F_FLG_BLOCK_CHECKSUM) ? 4 : 0;
+
+		/* Linked blocks decode against the previous block, so keep two
+		 * output buffers and alternate between them.
+		 */
+		size_t need = linked ? 2 * dest_size : dest_size;
+
+		if (output_size < need) {
+			halo_free(output);
+			output = halo_malloc(need, HALO_MEM_REGION_AUTO);
+			if (!output) {
+				LOG_ERR("Failed to allocate %u bytes for decompression", need);
+				output_size = 0;
+				status = -ENOMEM;
+				break;
+			}
+			output_size = need;
 		}
 
-		/* Move to next block */
-		block_ptr += block_size + 4;
+		char *prev = NULL;
+		int prev_size = 0;
+		char *cur = output;
+		bool ended = false;
+
+		p += header_size;
+
+		while (p < end) {
+			if (end - p < 4) {
+				break;
+			}
+
+			uint32_t word = read_le32(p);
+
+			p += 4;
+
+			/* End mark, then the optional content checksum */
+			if (word == 0) {
+				if (flg & LZ4F_FLG_CONTENT_CHKSUM) {
+					if (end - p < 4) {
+						break;
+					}
+					p += 4;
+				}
+				ended = true;
+				break;
+			}
+
+			uint32_t block_size = word & ~LZ4F_BLOCK_UNCOMPRESSED;
+
+			if ((size_t)(end - p) < block_size + block_checksum) {
+				LOG_ERR("Block size %u exceeds remaining data", block_size);
+				status = LZ4F_ERR_TRUNCATED;
+				break;
+			}
+
+			int n;
+
+			if (word & LZ4F_BLOCK_UNCOMPRESSED) {
+				if (block_size > dest_size) {
+					LOG_ERR("Stored block of %u bytes exceeds block_size %u",
+						block_size, dest_size);
+					status = -EINVAL;
+					break;
+				}
+				memcpy(cur, p, block_size);
+				n = block_size;
+			} else if (linked && prev != NULL) {
+				n = LZ4_decompress_safe_usingDict((const char *)p, cur, block_size,
+								  dest_size, prev, prev_size);
+			} else {
+				n = LZ4_decompress_safe((const char *)p, cur, block_size,
+							dest_size);
+			}
+
+			if (n < 0) {
+				LOG_ERR("LZ4 block decode failed: %d", n);
+				status = -EINVAL;
+				break;
+			}
+
+			p += block_size + block_checksum;
+
+			if (n > 0 && callback(context, cur, n) != 0) {
+				status = -ECANCELED;
+				break;
+			}
+
+			if (linked) {
+				prev = cur;
+				prev_size = n;
+				cur = (cur == output) ? output + dest_size : output;
+			}
+		}
+
+		if (status == 0 && !ended) {
+			LOG_ERR("LZ4 frame has no end mark");
+			status = LZ4F_ERR_TRUNCATED;
+		}
+		decoded_frame = true;
 	}
 
 	halo_free(output);
