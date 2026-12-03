@@ -128,7 +128,8 @@ if(CONFIG_HALO_LUA_RUNTIME)
 
     # Camera support (optional, requires CONFIG_VIDEO and libmpix)
     zephyr_library_sources_ifdef(CONFIG_VIDEO src/lua_camera.c)
-    zephyr_library_sources_ifdef(CONFIG_MPIX ${ZEPHYR_MPIX_MODULE_DIR}/bindings/lua/lua_mpix.c)
+    # Lua binding: a fixed copy of libmpix bindings/lua/lua_mpix.c
+    zephyr_library_sources_ifdef(CONFIG_MPIX src/lua_mpix.c)
     
     # Audio stream abstraction (requires CONFIG_AUDIO)
     if(CONFIG_HALO_AUDIO_STREAM)        
