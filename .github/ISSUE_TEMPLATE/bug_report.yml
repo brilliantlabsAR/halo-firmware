@@ -1,0 +1,29 @@
+name: Bug report
+description: Something in the firmware is not working as expected
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Firmware version
+      description: The release number, or the commit if self-built.
+      placeholder: "0.8.33"
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include any Lua code, phone model, or app version involved.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Console or device log output, if you have it.
+      render: text
