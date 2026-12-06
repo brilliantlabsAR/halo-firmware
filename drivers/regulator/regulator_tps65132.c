@@ -235,11 +235,22 @@ static int regulator_tps65132_enable_unguarded(const struct device *dev)
 		return ret;
 	}
 
-	regulator_tps65132_common_enable(config->parent);
+	/* On failure nothing is undone here: the step that failed may be the
+	 * chip's own supply, and releasing a supply that never came up would
+	 * corrupt its reference count. */
+	ret = regulator_tps65132_common_enable(config->parent);
+	if (ret < 0) {
+		LOG_ERR("TPS65132 power-up failed: %d", ret);
+		return ret;
+	}
 
 	if (config->enable.port != NULL) {
 		ret = gpio_pin_set_dt(&config->enable, 1);
 		if (ret < 0) {
+			LOG_ERR("TPS65132 output enable failed: %d", ret);
+			/* This output does not count as on, so the chip goes back
+			 * off unless another output still uses it. */
+			(void)regulator_tps65132_common_disable(config->parent);
 			return ret;
 		}
 		k_sleep(K_MSEC(1));
@@ -259,7 +270,7 @@ static int regulator_tps65132_enable_unguarded(const struct device *dev)
 					     &current_vsel);
 		if (ret < 0) {
 			LOG_ERR("Failed to read current voltage: %d", ret);
-			goto done;
+			goto output_off;
 		}
 
 		/* Only write if different from current setting */
@@ -268,18 +279,21 @@ static int regulator_tps65132_enable_unguarded(const struct device *dev)
 						      data->pending_vsel);
 			if (ret < 0) {
 				LOG_ERR("Failed to write voltage setting: %d", ret);
-				goto done;
+				goto output_off;
 			}
 
-			/* Write to EEPROM to save the setting */
-			ret = tps65132_i2c_write_byte(&common_config->i2c, TPS65132_REG_CTL, 0x80);
-			if (ret < 0) {
-				LOG_ERR("Failed to write EEPROM control: %d", ret);
-				goto done;
+			/* Write to EEPROM to save the setting. The output already
+			 * runs at the new voltage, so a failed store is only
+			 * logged: the next boot sets it again. */
+			int store = tps65132_i2c_write_byte(&common_config->i2c, TPS65132_REG_CTL,
+							    0x80);
+			if (store < 0) {
+				LOG_WRN("TPS65132 voltage applied but not stored: %d", store);
+			} else {
+				k_sleep(K_MSEC(60)); /* Wait for EEPROM update */
+				LOG_INF("TPS65132 voltage setting applied: %d",
+					data->pending_vsel);
 			}
-
-			k_sleep(K_MSEC(60)); /* Wait for EEPROM update */
-			LOG_INF("TPS65132 voltage setting applied: %d", data->pending_vsel);
 		}
 
 		/* Update stored voltage and clear pending flag */
@@ -287,8 +301,18 @@ static int regulator_tps65132_enable_unguarded(const struct device *dev)
 		data->voltage_pending = false;
 	}
 
-done:
 	common_data->enabled++;
+	return 0;
+
+output_off:
+	/* The voltage could not be checked or set: do not leave the output
+	 * running at an unknown voltage. It never counted as on, so switch it
+	 * off, let the chip power down unless another output uses it, and
+	 * report the failure; the setting stays pending for the next enable. */
+	if (config->enable.port != NULL) {
+		(void)gpio_pin_set_dt(&config->enable, 0);
+	}
+	(void)regulator_tps65132_common_disable(config->parent);
 	return ret;
 }
 

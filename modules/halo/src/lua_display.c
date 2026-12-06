@@ -205,6 +205,15 @@ static int display_suspend_handler(void)
 
 	/* Note: Framework only calls this if is_active=true, no need to check again */
 
+	/* A wake whose panel setup failed leaves the panel powered down in
+	 * reset while the service still counts as active. Blanking it would
+	 * fail and keep the service stuck "on" until the VM restarts; there is
+	 * nothing to switch off, so report "needs resume" and let the next
+	 * wake (or power_save(false)) try the setup again. */
+	if (!display_state.hw_active) {
+		return 0;
+	}
+
 	ret = display_blanking_on(display_state.panel);
 	if (ret != 0) {
 		LOG_ERR("Failed to turn on panel blanking: %d", ret);

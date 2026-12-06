@@ -17,6 +17,36 @@ release pages and tags are not publicly reachable.
   largest single allocation that would succeed, across both heaps and per
   heap, plus peak use since boot and the Lua VM's own usage.
 
+### Fixed
+
+- A display whose setup was cut short no longer stays black or garbled
+  until the next sleep. Only the panel's first setup write was checked; if
+  any later one failed (the I2C bus is shared with the camera and the
+  display bias supply), the panel was still marked ready. Every setup write
+  is now checked, and a failed setup powers the panel down so the next wake
+  sets it up again. A missed brightness write at setup is only logged; the
+  display service sets brightness again right after the wake.
+- After a display wake whose setup failed, the display no longer stays stuck
+  "on" with a dark panel until the Lua VM restarts. Putting it back into
+  power save tried to blank a panel that was held in reset, failed, and left
+  `frame.display.power_save(false)` with nothing to do; it now skips a panel
+  that is not up, so the next wake or `power_save(false)` retries the setup.
+- A display power-off that fails part way no longer leaves the screen black
+  until reboot. It stopped at the first rail that would not switch off,
+  kept the panel marked ready and reported the suspend as failed, so the
+  next wake skipped the setup. It now tries every rail, always sets the
+  panel up again on the next wake, and never enables a rail that is still
+  on a second time.
+- The display bias supply (TPS65132) switches off again after an output
+  enable that went wrong. A failed enable was still counted as on, so the
+  chip stayed powered for good after one. If the output voltage cannot be
+  read or set, the output is switched off again and the enable reports the
+  failure, instead of running the panel at an unchecked voltage; a voltage
+  that was set but could not be stored to the chip's EEPROM is only logged.
+- Camera stream start and stop now hold the shared I2C bus guard, like the
+  sensor's init, so a display wake during a photo no longer fails the
+  sensor write. A failed stop write is logged instead of dropped.
+
 ### Documentation
 
 - `PROTOCOL.md` lists the memory and storage available to Lua apps: about

@@ -478,6 +478,9 @@ static int pag7982_hw_init(const struct device *dev)
 	return ret;
 }
 
+/* Stream start and stop write the sensor over the shared bus too, so they
+ * take the same guard as the init: a display bias power-up in the middle
+ * would otherwise fail the write (see i2c_glitch_guard.h). */
 static int pag7982_stream_start(const struct device *dev)
 {
 	int ret = 0;
@@ -487,8 +490,10 @@ static int pag7982_stream_start(const struct device *dev)
 	// ret |= pag7982_write_reg(&config->i2c, 0x00, 0x01);
 	// ret |= pag7982_write_reg(&config->i2c, 0x0A, 0x10);
 
+	i2c_glitch_guard_lock();
 	ret |= pag7982_write_reg(&config->i2c, BANK_SEL, 0x00);
 	ret |= pag7982_write_reg(&config->i2c, R_TRG_EN, 0x01);
+	i2c_glitch_guard_unlock();
 	// ret |= pag7982_write_reg(&config->i2c, R_TRG_MODE, 0x01);
 	// ret |= pag7982_write_reg(&config->i2c, R_TRG_FRAME, 0x01);
 	// ret |= pag7982_write_reg(&config->i2c, 0xEA, 0x01);
@@ -502,8 +507,16 @@ static int pag7982_stream_stop(const struct device *dev)
 
 	const struct pag7982_config *config = dev->config;
 
+	i2c_glitch_guard_lock();
 	ret |= pag7982_write_reg(&config->i2c, BANK_SEL, 0x00);
 	ret |= pag7982_write_reg(&config->i2c, R_TRG_EN, 0x00);
+	i2c_glitch_guard_unlock();
+
+	/* Still reported as stopped: the video controller returns early on a
+	 * sensor stop error and would then never stop its own capture. */
+	if (ret != 0) {
+		LOG_ERR("Sensor stream stop write failed: %d", ret);
+	}
 
 	return 0;
 }

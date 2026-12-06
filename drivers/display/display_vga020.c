@@ -86,6 +86,13 @@ struct vga020_data {
 	enum display_orientation orientation;
 	int8_t pan_x;  /* Pan offset X: -50 to +50 */
 	int8_t pan_y;  /* Pan offset Y: -50 to +50 */
+	/* Which panel rails are on right now. They follow the hardware across
+	 * init, rollback and power-off, so a rail whose disable failed is never
+	 * enabled a second time (the regulator core would count it twice and
+	 * never switch it off again). */
+	bool vdd_on;
+	bool vpos_on;
+	bool veng_on;
 };
 
 /* Configuration data struct.*/
@@ -353,20 +360,54 @@ static int vga020_init(const struct device *dev)
 	return ret;
 }
 
+/* Panel setup sequence after the probe write, in order. Every write must
+ * land: a panel that misses one was still marked initialised, and stayed
+ * black or garbled until the next power cycle. */
+static const struct {
+	uint16_t reg;
+	uint8_t val;
+} vga020_setup_seq[] = {
+	{0x6900, 0x08}, {0x6901, 0x00}, {0x6800, 0x00}, {0x6801, 0x00},
+	{0x6802, 0x00}, {0x6803, 0x00}, {0x6C00, 0x70}, {0x6C00, 0x00},
+	{0x6900, 0x10}, {0x6901, 0x00}, {0x6800, 0x07}, {0x6801, 0x00},
+	{0x6802, 0x00}, {0x6803, 0x00}, {0x6C00, 0x70}, {0x6C00, 0x00},
+	{0x6900, 0x00}, {0x6901, 0x04}, {0x6800, 0x01}, {0x6801, 0x00},
+	{0x6802, 0x00}, {0x6803, 0x00}, {0x6C00, 0x70}, {0x6C00, 0x00},
+	{0x6900, 0x04}, {0x6901, 0x04}, {0x6800, 0x00}, {0x6801, 0x00},
+	{0x6802, 0x00}, {0x6803, 0x00}, {0x6C00, 0x70}, {0x6C00, 0x00},
+	{0x6900, 0x08}, {0x6901, 0x04}, {0x6800, 0x1E}, {0x6801, 0x00},
+	{0x6802, 0x00}, {0x6803, 0x00}, {0x6C00, 0x70}, {0x6C00, 0x00},
+	/* 1 lane */
+	{0x5F00, 0x20}, {0x7F00, 0x0C}, {0x0102, 0x1F},
+};
+
+/* Switch one panel rail off if it is on. The flag is cleared only when the
+ * disable worked, so it keeps following the hardware. */
+static int vga020_rail_off(const struct device *reg, bool *on)
+{
+	int ret;
+
+	if (reg == NULL || !*on) {
+		return 0;
+	}
+	ret = regulator_disable(reg);
+	if (ret == 0) {
+		*on = false;
+	}
+	return ret;
+}
+
 /* Hardware initialization - called by Lua layer on first use */
 static int vga020_hw_init(const struct device *dev)
 {
 	int ret = 0;
 	const struct vga020_config *config = dev->config;
 	struct vga020_data *data = dev->data;
-	/* Only regulators that actually came up are released on rollback: a
-	 * regulator_disable() for one whose enable failed would drive the
-	 * regulator core's reference count below zero, after which every later
-	 * regulator_enable() returns 0 without touching the hardware and the
-	 * panel can never be brought up again until reboot. */
-	bool vdd_on = false;
-	bool vpos_on = false;
-	bool veng_on = false;
+	/* Rails are enabled only when off and released on rollback only when
+	 * on (data->*_on): a regulator_disable() for one whose enable failed
+	 * would drive the regulator core's reference count below zero, after
+	 * which every later regulator_enable() returns 0 without touching the
+	 * hardware and the panel can never be brought up again until reboot. */
 
 	if (data->is_initialized) {
 		return 0; /* Already initialized */
@@ -378,23 +419,23 @@ static int vga020_hw_init(const struct device *dev)
 		gpio_pin_set_dt(&config->reset_gpio, 1);
 	}
 
-	if (config->vdd_reg) {
+	if (config->vdd_reg && !data->vdd_on) {
 		ret = regulator_enable(config->vdd_reg);
 		if (ret < 0) {
 			LOG_ERR("VDD regulator enable failed: %d", ret);
 			goto err_rollback;
 		}
-		vdd_on = true;
+		data->vdd_on = true;
 		k_msleep(10);
 	}
 
-	if (config->vpos_reg) {
+	if (config->vpos_reg && !data->vpos_on) {
 		ret = regulator_enable(config->vpos_reg);
 		if (ret < 0) {
 			LOG_ERR("VPOS regulator enable failed: %d", ret);
 			goto err_rollback;
 		}
-		vpos_on = true;
+		data->vpos_on = true;
 		k_msleep(10);
 	}
 
@@ -404,13 +445,13 @@ static int vga020_hw_init(const struct device *dev)
 		k_msleep(10);
 	}
 
-	if (config->veng_reg) {
+	if (config->veng_reg && !data->veng_on) {
 		ret = regulator_enable(config->veng_reg);
 		if (ret < 0) {
 			LOG_ERR("VENG regulator enable failed: %d", ret);
 			goto err_rollback;
 		}
-		veng_on = true;
+		data->veng_on = true;
 	}
 
 	k_msleep(100);
@@ -460,15 +501,9 @@ err_rollback:
 		data->attached = false;
 	}
 #endif
-	if (veng_on) {
-		regulator_disable(config->veng_reg);
-	}
-	if (vpos_on) {
-		regulator_disable(config->vpos_reg);
-	}
-	if (vdd_on) {
-		regulator_disable(config->vdd_reg);
-	}
+	(void)vga020_rail_off(config->veng_reg, &data->veng_on);
+	(void)vga020_rail_off(config->vpos_reg, &data->vpos_on);
+	(void)vga020_rail_off(config->vdd_reg, &data->vdd_on);
 	if (config->reset_gpio.port != NULL) {
 		gpio_pin_set_dt(&config->reset_gpio, 1);
 	}
@@ -477,71 +512,53 @@ err_rollback:
 
 skip_rollback:
 
-	vga020_write_reg(dev, 0x6900, 0x08);
-	vga020_write_reg(dev, 0x6901, 0x00);
-	vga020_write_reg(dev, 0x6800, 0x00);
-	vga020_write_reg(dev, 0x6801, 0x00);
-	vga020_write_reg(dev, 0x6802, 0x00);
-	vga020_write_reg(dev, 0x6803, 0x00);
-	vga020_write_reg(dev, 0x6C00, 0x70);
-	vga020_write_reg(dev, 0x6C00, 0x00);
-	vga020_write_reg(dev, 0x6900, 0x10);
-	vga020_write_reg(dev, 0x6901, 0x00);
-	vga020_write_reg(dev, 0x6800, 0x07);
-	vga020_write_reg(dev, 0x6801, 0x00);
-	vga020_write_reg(dev, 0x6802, 0x00);
-	vga020_write_reg(dev, 0x6803, 0x00);
-	vga020_write_reg(dev, 0x6C00, 0x70);
-	vga020_write_reg(dev, 0x6C00, 0x00);
-	vga020_write_reg(dev, 0x6900, 0x00);
-	vga020_write_reg(dev, 0x6901, 0x04);
-	vga020_write_reg(dev, 0x6800, 0x01);
-	vga020_write_reg(dev, 0x6801, 0x00);
-	vga020_write_reg(dev, 0x6802, 0x00);
-	vga020_write_reg(dev, 0x6803, 0x00);
-	vga020_write_reg(dev, 0x6C00, 0x70);
-	vga020_write_reg(dev, 0x6C00, 0x00);
-	vga020_write_reg(dev, 0x6900, 0x04);
-	vga020_write_reg(dev, 0x6901, 0x04);
-	vga020_write_reg(dev, 0x6800, 0x00);
-	vga020_write_reg(dev, 0x6801, 0x00);
-	vga020_write_reg(dev, 0x6802, 0x00);
-	vga020_write_reg(dev, 0x6803, 0x00);
-	vga020_write_reg(dev, 0x6C00, 0x70);
-	vga020_write_reg(dev, 0x6C00, 0x00);
-	vga020_write_reg(dev, 0x6900, 0x08);
-	vga020_write_reg(dev, 0x6901, 0x04);
-	vga020_write_reg(dev, 0x6800, 0x1E);
-	vga020_write_reg(dev, 0x6801, 0x00);
-	vga020_write_reg(dev, 0x6802, 0x00);
-	vga020_write_reg(dev, 0x6803, 0x00);
-	vga020_write_reg(dev, 0x6C00, 0x70);
-	vga020_write_reg(dev, 0x6C00, 0x00);
+	for (size_t i = 0; i < ARRAY_SIZE(vga020_setup_seq); i++) {
+		ret = vga020_write_reg(dev, vga020_setup_seq[i].reg, vga020_setup_seq[i].val);
+		if (ret) {
+			LOG_ERR("Panel setup write %u (reg 0x%04x) failed: %d", (unsigned int)i,
+				vga020_setup_seq[i].reg, ret);
+			goto err_rollback;
+		}
+	}
 
-	// 1 lane
-	vga020_write_reg(dev, 0x5F00, 0x20);
-	vga020_write_reg(dev, 0x7F00, 0x0C);
-	vga020_write_reg(dev, 0x0102, 0x1F);
-	
 	// calculate centering offsets
 	uint8_t top = (VGA020_PHY_HEIGHT - config->y_resolution) / 2;
 	uint8_t bottom = VGA020_PHY_HEIGHT - config->y_resolution - top;
 	uint8_t left = (VGA020_PHY_WIDTH - config->x_resolution) / 2;
 	uint8_t right = VGA020_PHY_WIDTH - config->x_resolution - left;
-	vga020_write_reg(dev, 0x0400, top);
-	vga020_write_reg(dev, 0x0401, bottom);
-	vga020_write_reg(dev, 0x0402, left);
-	vga020_write_reg(dev, 0x0403, right);
+	const uint8_t border[4] = {top, bottom, left, right};
 
-	vga020_write_reg(dev, 0x7F01, 0x08);
+	/* Border registers 0x0400..0x0403: top, bottom, left, right */
+	for (uint16_t i = 0; i < ARRAY_SIZE(border); i++) {
+		ret = vga020_write_reg(dev, 0x0400 + i, border[i]);
+		if (ret) {
+			break;
+		}
+	}
+	if (ret == 0) {
+		ret = vga020_write_reg(dev, 0x7F01, 0x08);
+	}
+	if (ret == 0) {
+		ret = vga020_write_reg(dev, VGA020_REG_SCANNING_MODE, 0x03);
+	}
+	if (ret == 0) {
+		/* Not fatal: the display service sets brightness again right
+		 * after every wake, so a missed write here only lasts moments. */
+		int bret = vga020_set_brightness(dev, data->brightness);
 
-	vga020_write_reg(dev, VGA020_REG_SCANNING_MODE, 0x03);
-
-	vga020_set_brightness(dev, data->brightness);
-
+		if (bret != 0) {
+			LOG_WRN("Panel brightness not applied at setup: %d", bret);
+		}
+	}
 #ifndef CONFIG_MIPI_DSI
-	vga020_write_reg(dev, 0x0001, 0xC5);
+	if (ret == 0) {
+		ret = vga020_write_reg(dev, 0x0001, 0xC5);
+	}
 #endif
+	if (ret) {
+		LOG_ERR("Panel setup failed after the sequence: %d", ret);
+		goto err_rollback;
+	}
 
 	data->is_initialized = true;
 	LOG_INF("VGA020 hardware initialized");
@@ -571,32 +588,31 @@ __maybe_unused static int vga020_power_off(const struct device *dev)
 		k_msleep(10);
 	}
 
-	if (config->veng_reg) {
-		ret = regulator_disable(config->veng_reg);
-		if (ret) {
-			LOG_ERR("Failed to disable VENG regulator");
-			return ret;
-		}
-		k_msleep(10);
-	}
+	/* Try every rail even if one fails, so one stuck rail does not keep
+	 * the others powered. A rail that stays on keeps its flag set and is
+	 * not enabled again by the next init. */
+	int err;
 
-	if (config->vpos_reg) {
-		ret = regulator_disable(config->vpos_reg);
-		if (ret) {
-			LOG_ERR("Failed to disable VPOS regulator");
-			return ret;
-		}
-		k_msleep(10);
+	err = vga020_rail_off(config->veng_reg, &data->veng_on);
+	if (err) {
+		LOG_ERR("Failed to disable VENG regulator: %d", err);
+		ret = err;
 	}
+	k_msleep(10);
 
-	if (config->vdd_reg) {
-		ret = regulator_disable(config->vdd_reg);
-		if (ret) {
-			LOG_ERR("Failed to disable VDD regulator");
-			return ret;
-		}
-		k_msleep(10);
+	err = vga020_rail_off(config->vpos_reg, &data->vpos_on);
+	if (err) {
+		LOG_ERR("Failed to disable VPOS regulator: %d", err);
+		ret = ret ? ret : err;
 	}
+	k_msleep(10);
+
+	err = vga020_rail_off(config->vdd_reg, &data->vdd_on);
+	if (err) {
+		LOG_ERR("Failed to disable VDD regulator: %d", err);
+		ret = ret ? ret : err;
+	}
+	k_msleep(10);
 
 	return ret;
 }
@@ -608,11 +624,17 @@ static int vga020_pm_action(const struct device *dev, enum pm_device_action acti
 	pm_device_state_lock(dev);
 	switch (action) {
 	case PM_DEVICE_ACTION_SUSPEND:
-		if (data->is_initialized) {
-			ret = vga020_power_off(dev);
-			if (ret == 0) {
-				data->is_initialized = false; /* Will re-init on resume */
-			}
+		/* Safe in any state: it only touches the link and the rails that
+		 * are actually on. */
+		ret = vga020_power_off(dev);
+		/* Even a partial power-off has cost the panel its setup, so always
+		 * re-init on resume. Reporting success keeps the PM state at
+		 * SUSPENDED: an error would leave it ACTIVE, the next resume would
+		 * skip the action, and the screen stayed black until reboot. */
+		data->is_initialized = false;
+		if (ret != 0) {
+			LOG_ERR("Panel power-off incomplete (%d); full re-init on resume", ret);
+			ret = 0;
 		}
 		break;
 	case PM_DEVICE_ACTION_RESUME:
