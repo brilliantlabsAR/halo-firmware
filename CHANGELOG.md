@@ -52,6 +52,13 @@ release pages and tags are not publicly reachable.
   is now marked only after the PLL and lanes are locked, and a wake that
   finds the link unlocked reports an error and powers the panel off, so the
   next wake sets both up from scratch.
+- Stopping the camera in the middle of a capture (camera sleep, a Lua
+  interrupt or restart, a capture error) no longer writes past the end of
+  the image buffer. The stop made the camera interface run on to the
+  sensor's own end of frame, and the extra lines (16 KB or more) went past
+  the buffer, which crashed Halo when the buffer was next freed. A frame in
+  progress now ends on its row count before the interface is stopped, and a
+  camera capture error stops the frame at once.
 
 ### Documentation
 

@@ -36,7 +36,7 @@ manifest:
     # committed (no manual patch step after `west update`).
     - name: zephyr
       url: https://github.com/brilliantlabsAR/halo-zephyr-alif
-      revision: 5b653d30f8e7b3419a2846396c184019a8458e87
+      revision: a8cfe5b837c401212eaf398b3bd311b9c4aa74e8
       import:
         # In addition to the zephyr repository itself,
         # Alif SDK fetches the needed projects
