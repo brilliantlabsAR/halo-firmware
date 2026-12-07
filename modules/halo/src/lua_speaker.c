@@ -299,7 +299,11 @@ static void speaker_thread_fn(void *arg1, void *arg2, void *arg3)
 								LOG_ERR("LC3 decode failed for "
 									"ch%d: %d",
 									ch, ret);
-								continue;
+								/* Silence for this channel: skipping it
+								 * left the previous frame's samples in
+								 * the output, so that frame played again */
+								memset(speaker_state.channel_buffer, 0,
+								       speaker_state.pcm_frame_size);
 							}
 
 							/* Interleave into output buffer: LRLRLR...

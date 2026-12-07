@@ -187,10 +187,11 @@ int main(void)
 	 * the same time, so the app starts at the same moment on every boot and
 	 * cannot claim the speaker out from under the startup cue. Only the
 	 * longer unpaired hold needs the logo up, since its purpose is the name.
+	 *
+	 * The sound starts after the logo is up, not with it: the display's
+	 * power-up and the speaker amp starting together draw a current peak
+	 * the battery protection doesn't need to see.
 	 */
-#ifdef CONFIG_HALO_STARTUP_SOUND
-	halo_startup_sound_schedule();
-#endif
 	int64_t splash_start = k_uptime_get();
 	int64_t hold_ms = 0;
 	bool splash_shown = false;
@@ -209,6 +210,7 @@ int main(void)
 						   : CONFIG_HALO_BOOT_LOGO_MIN_HOLD_MS;
 #endif
 #ifdef CONFIG_HALO_STARTUP_SOUND
+	halo_startup_sound_schedule();
 	/* Bounded so a missing/stuck speaker can't stall boot. */
 	halo_startup_sound_wait(CONFIG_HALO_STARTUP_SOUND_TIMEOUT_MS +
 				CONFIG_HALO_STARTUP_SOUND_DURATION_MS + 250);
