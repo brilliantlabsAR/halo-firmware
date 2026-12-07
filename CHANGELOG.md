@@ -67,6 +67,10 @@ release pages and tags are not publicly reachable.
   before the watchdog was armed, and only a flat battery ended it. A burst
   of these errors now turns them off until the display's next wake, which
   sets the link up again, and the interface is reset at boot.
+- Powering off while a Lua app is in `frame.sleep()` no longer waits 3 s
+  and then force-stops the Lua thread. The sleep now ends as soon as the
+  runtime starts shutting down (power-off or Ctrl+D), so Lua exits cleanly
+  and the power-off finishes 3 s sooner.
 
 ### Documentation
 
