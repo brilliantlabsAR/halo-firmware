@@ -67,6 +67,11 @@ release pages and tags are not publicly reachable.
   before the watchdog was armed, and only a flat battery ended it. A burst
   of these errors now turns them off until the display's next wake, which
   sets the link up again, and the interface is reset at boot.
+- The startup sound now starts once the boot logo is up, instead of at the
+  same moment, so the speaker amp and the display no longer power up
+  together.
+- When one channel of a Lua LC3 frame fails to decode, that channel plays
+  silence for the frame instead of repeating the previous one.
 
 ### Documentation
 
