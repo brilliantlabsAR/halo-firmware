@@ -52,6 +52,21 @@ release pages and tags are not publicly reachable.
   is now marked only after the PLL and lanes are locked, and a wake that
   finds the link unlocked reports an error and powers the panel off, so the
   next wake sets both up from scratch.
+- Stopping the camera in the middle of a capture (camera sleep, a Lua
+  interrupt or restart, a capture error) no longer writes past the end of
+  the image buffer. The stop made the camera interface run on to the
+  sensor's own end of frame, and the extra lines (16 KB or more) went past
+  the buffer, which crashed Halo when the buffer was next freed. A frame in
+  progress now ends on its row count before the interface is stopped, and a
+  camera capture error stops the frame at once.
+- Halo no longer freezes for good when the display's video link goes down
+  while the screen is on. The display interface then reported an error for
+  every pixel it could not send, tens of thousands of times a second, which
+  starved everything else. A watchdog reset did not help: it leaves the
+  display interface as it was, so the errors started again during boot,
+  before the watchdog was armed, and only a flat battery ended it. A burst
+  of these errors now turns them off until the display's next wake, which
+  sets the link up again, and the interface is reset at boot.
 
 ### Documentation
 
