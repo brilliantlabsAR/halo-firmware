@@ -293,6 +293,16 @@ static int display_resume_handler(void)
 		ret = dsi_dw_set_mode(display_state.dsi, DSI_DW_VIDEO_MODE);
 		if (ret != 0) {
 			LOG_ERR("Failed to set DSI to video mode: %d", ret);
+#ifdef CONFIG_PM_DEVICE
+			/* -EIO means the D-PHY lost its lock. The panel itself is up, so
+			 * the next wake would skip the panel resume and fail the same
+			 * way. Power the panel off: that detaches DSI and stops the
+			 * D-PHY, so the next wake sets both up from scratch. */
+			if (display_state.panel &&
+			    pm_device_action_run(display_state.panel, PM_DEVICE_ACTION_SUSPEND) != 0) {
+				LOG_ERR("Failed to power the panel off after the DSI error");
+			}
+#endif
 #if defined(CONFIG_HALO_AUDIO_STREAM)
 			audio_speaker_notify_display_active(false);
 #endif
