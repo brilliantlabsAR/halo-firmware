@@ -46,6 +46,12 @@ release pages and tags are not publicly reachable.
 - Camera stream start and stop now hold the shared I2C bus guard, like the
   sensor's init, so a display wake during a photo no longer fails the
   sensor write. A failed stop write is logged instead of dropped.
+- A failed setup of the display's video link (D-PHY) is retried on the next
+  wake instead of leaving the screen black until reboot. The link was marked
+  set up before its setup ran, so a failed setup was never tried again. It
+  is now marked only after the PLL and lanes are locked, and a wake that
+  finds the link unlocked reports an error and powers the panel off, so the
+  next wake sets both up from scratch.
 
 ### Documentation
 
