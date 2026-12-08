@@ -123,6 +123,35 @@ void halo_watchdog_feed_unbounded(void);
  */
 bool halo_watchdog_has_fired(void);
 
+/**
+ * @brief Check whether this boot follows a reset of this core alone
+ *
+ * The watchdog reset and a system reset request reset only this core: RAM
+ * keeps its contents and the SoC's reset status records nothing. A reset
+ * through the Secure Enclave or a power-on records one. A wake from
+ * subsystem-off records nothing either, but starts with the wakeup
+ * interrupt controller still enabled, which tells the two apart.
+ *
+ * Unlike halo_watchdog_has_fired(), this does not depend on the watchdog
+ * interrupt having run before the reset. The values are sampled at the
+ * start of boot.
+ *
+ * @param reset_status if not NULL, receives the SoC reset status read at boot
+ * @param wic_ctrl if not NULL, receives the WIC control register read at boot
+ * @return true if the last reset was a reset of this core alone
+ */
+bool halo_watchdog_local_reset(uint32_t *reset_status, uint32_t *wic_ctrl);
+
+/**
+ * @brief Arm the hardware watchdog ahead of a reboot request
+ *
+ * For a reboot that runs before halo_watchdog_init(): if the request fails
+ * and the core stalls, the watchdog resets it, and the watchdog interrupt
+ * marks the reset so the next boot asks for the reboot again. Nothing feeds
+ * the watchdog after this call.
+ */
+void halo_watchdog_arm_for_reboot(void);
+
 #ifdef __cplusplus
 }
 #endif

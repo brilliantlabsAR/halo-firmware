@@ -9,6 +9,9 @@
 #include <zephyr/sys/printk.h>
 #include <zephyr/sys/reboot.h>
 #include <zephyr/pm/pm.h>
+#include <zephyr/init.h>
+#include <zephyr/sys/sys_io.h>
+#include <soc.h>
 
 #include "halo/watchdog_manager.h"
 #include "halo/pm_manager.h"
@@ -42,6 +45,22 @@ static struct {
 } wdt_ctx;
 
 static int32_t watchdog_fired __attribute__((noinit));
+
+/* Reset cause, sampled before anything else runs. The reset status register
+ * holds its bits until written back, so it is cleared here: otherwise the
+ * power-on bit from the first boot would still read on every later reset. */
+extern uint32_t pm_get_subsystem_reset_status(void);
+#define WDT_WICCONTROL_WIC   BIT(8)
+static uint32_t boot_reset_status;
+static uint32_t boot_wic_ctrl;
+
+static int watchdog_sample_reset_cause(void)
+{
+	boot_wic_ctrl = sys_read32(AON_RTSS_HE_CTRL);
+	boot_reset_status = pm_get_subsystem_reset_status();
+	return 0;
+}
+SYS_INIT(watchdog_sample_reset_cause, PRE_KERNEL_1, 0);
 
 #if CONFIG_HALO_WATCHDOG_ALLOW_CALLBACK
 static void wdt_callback(const struct device *wdt_dev, int channel_id)
@@ -320,6 +339,37 @@ int halo_watchdog_resume(void)
 
 	LOG_DBG("Watchdog re-enabled");
 	return 0;
+}
+
+bool halo_watchdog_local_reset(uint32_t *reset_status, uint32_t *wic_ctrl)
+{
+	if (reset_status) {
+		*reset_status = boot_reset_status;
+	}
+	if (wic_ctrl) {
+		*wic_ctrl = boot_wic_ctrl;
+	}
+	return boot_reset_status == 0U && !(boot_wic_ctrl & WDT_WICCONTROL_WIC);
+}
+
+void halo_watchdog_arm_for_reboot(void)
+{
+	const struct device *wdt = DEVICE_DT_GET(DT_ALIAS(watchdog0));
+	struct wdt_timeout_cfg cfg = {
+		.flags = WDT_FLAG_RESET_SOC,
+		.window.min = 0U,
+		.window.max = CONFIG_HALO_WATCHDOG_TIMEOUT_MS,
+#if CONFIG_HALO_WATCHDOG_ALLOW_CALLBACK
+		.callback = wdt_callback,
+#endif
+	};
+
+	if (wdt_ctx.initialized || !device_is_ready(wdt)) {
+		return;
+	}
+	if (wdt_install_timeout(wdt, &cfg) >= 0) {
+		(void)wdt_setup(wdt, WDT_OPT_PAUSE_HALTED_BY_DBG);
+	}
 }
 
 bool halo_watchdog_has_fired(void)

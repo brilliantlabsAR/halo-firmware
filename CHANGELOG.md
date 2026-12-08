@@ -73,6 +73,16 @@ release pages and tags are not publicly reachable.
   put the thread into the kernel's thread list twice and looped the list,
   so anything walking it next never finished. The thread is now started
   once.
+- Halo now always comes back cleanly from a watchdog reset. That reset keeps
+  memory and leaves some hardware as it was, so Halo follows it with a full
+  reset, but only when the watchdog's warning interrupt had run first and
+  left a mark. A reset without the mark booted on top of the stale Bluetooth
+  state, and Halo could stay up but never advertise again until the battery
+  ran flat. Halo now also does the full reset when the chip reports a reset
+  of its own core outside a wake from deep sleep, or when Bluetooth was left
+  running by the previous boot. The watchdog is armed before the full reset
+  is requested, so a request that fails ends in another watchdog reset and a
+  retry, not a hang.
 
 ### Documentation
 
