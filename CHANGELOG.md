@@ -67,6 +67,12 @@ release pages and tags are not publicly reachable.
   before the watchdog was armed, and only a flat battery ended it. A burst
   of these errors now turns them off until the display's next wake, which
   sets the link up again, and the interface is reset at boot.
+- Halo no longer hangs after a Lua restart followed by standby. The
+  accelerometer driver created its interrupt thread again every time the
+  sensor woke from suspend, while the first thread was still running. That
+  put the thread into the kernel's thread list twice and looped the list,
+  so anything walking it next never finished. The thread is now started
+  once.
 
 ### Documentation
 
