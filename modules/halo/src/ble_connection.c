@@ -1478,6 +1478,11 @@ void on_tx_change_report(uint8_t conidx, uint32_t metainfo, bool local,
 	LOG_INF("TX Power Change Report: conidx=%u, local=%u, tx_power=%d dBm", conidx, local,
 		p_report->tx_pwr);
 }
+bool halo_ble_conn_left_running(void)
+{
+	return conn_ctx.initialized == BLE_CONNECTION_INIT_MAGIC && !conn_ctx_valid_this_boot;
+}
+
 void halo_ble_conn_prepare_reboot(void)
 {
 	/* Clear both noinit guards so the next boot performs a full cold BLE

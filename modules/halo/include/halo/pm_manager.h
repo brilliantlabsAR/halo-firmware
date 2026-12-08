@@ -226,6 +226,16 @@ int halo_pm_allow_sleep(void);
  */
 void halo_pm_report_interrupted_entry(bool watchdog_reset);
 
+/**
+ * @brief Check whether the previous boot went into deep sleep
+ *
+ * True when the deep-sleep record kept across resets shows the previous boot
+ * reached the power-off stage, so this boot is most likely a wake from deep
+ * sleep. Call before halo_pm_report_interrupted_entry(), which clears the
+ * record.
+ */
+bool halo_pm_previous_boot_powered_off(void);
+
 
 /**
  * @brief Get the last sleep mode used
