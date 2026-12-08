@@ -12,9 +12,13 @@
 #include <zephyr/init.h>
 #include <zephyr/sys/sys_io.h>
 #include <soc.h>
+#include <stdio.h>
+#include <string.h>
+#include <cmsis_core.h>
 
 #include "halo/watchdog_manager.h"
 #include "halo/pm_manager.h"
+#include "halo/file_manager.h"
 
 LOG_MODULE_REGISTER(halo_watchdog, CONFIG_HALO_LOG_LEVEL);
 
@@ -62,12 +66,87 @@ static int watchdog_sample_reset_cause(void)
 }
 SYS_INIT(watchdog_sample_reset_cause, PRE_KERNEL_1, 0);
 
+/* Where the core was when the watchdog interrupt came: written by the first
+ * interrupt (the handler cannot clear the interrupt, so it re-enters until
+ * the reset), kept through the watchdog's reset in noinit RAM, and saved to
+ * the settings file by the next boot, because the full reset that follows
+ * does not keep RAM. */
+#define WDT_HANG_MAGIC 0x48414E47 /* 'HANG' */
+#define WDT_HANG_KEY   "system/wdt_hang"
+static struct halo_watchdog_hang wdt_hang __attribute__((noinit));
+
 #if CONFIG_HALO_WATCHDOG_ALLOW_CALLBACK
+static bool wdt_hang_captured;
+
+static bool wdt_stack_ok(uint32_t a)
+{
+	const uint32_t frame = 8 * 4 + 40; /* basic frame plus callee state */
+
+	return a != 0U && (a % 4U) == 0U &&
+	       ((a >= DT_REG_ADDR(DT_NODELABEL(reserved_dtcm)) &&
+		 a + frame <= DT_REG_ADDR(DT_NODELABEL(dtcm)) + DT_REG_SIZE(DT_NODELABEL(dtcm))) ||
+		(a + frame <= DT_REG_ADDR(DT_NODELABEL(itcm)) + DT_REG_SIZE(DT_NODELABEL(itcm))));
+}
+
+/* The interrupt entered z_arm_nmi() straight from the vector table, which
+ * saved LR (EXC_RETURN) right below the exception frame. The first such
+ * value above this function's stack pointer gives the frame: on PSP for a
+ * thread, right above the saved LR for an interrupt or fault handler. */
+static void wdt_capture_hang(void)
+{
+	struct halo_watchdog_hang *r = &wdt_hang;
+	uint32_t *msp = (uint32_t *)__get_MSP();
+	uint32_t psp = __get_PSP();
+
+	if (wdt_hang_captured) {
+		return;
+	}
+	wdt_hang_captured = true;
+	memset(r, 0, sizeof(*r));
+
+	for (int i = 0; i < 128 && wdt_stack_ok((uint32_t)&msp[i]); i++) {
+		uint32_t v = msp[i];
+
+		if ((v & 0xFFFFFF80U) == 0xFFFFFF80U && v != 0xFFFFFFFFU) {
+			uint32_t f = (v & BIT(2)) ? psp : (uint32_t)&msp[i + 1];
+
+			if (!(v & BIT(5))) {
+				f += 40; /* callee state pushed below the frame */
+			}
+			if (wdt_stack_ok(f)) {
+				r->exc_return = v;
+				r->lr = ((uint32_t *)f)[5];
+				r->pc = ((uint32_t *)f)[6];
+				r->xpsr = ((uint32_t *)f)[7];
+			}
+			break;
+		}
+	}
+	/* The current thread's own frame, when the interrupt came during an
+	 * interrupt or fault handler instead */
+	if ((r->xpsr & 0x1FFU) != 0U && wdt_stack_ok(psp)) {
+		r->thread_lr = ((uint32_t *)psp)[5];
+		r->thread_pc = ((uint32_t *)psp)[6];
+	}
+	r->cfsr = SCB->CFSR;
+	r->hfsr = SCB->HFSR;
+	r->shcsr = SCB->SHCSR;
+
+	k_tid_t t = k_current_get();
+	const char *name = t ? k_thread_name_get(t) : NULL;
+
+	if (name) {
+		strncpy(r->thread, name, sizeof(r->thread) - 1);
+	}
+	r->magic = WDT_HANG_MAGIC;
+}
+
 static void wdt_callback(const struct device *wdt_dev, int channel_id)
 {
 	if (wdt_ctx.handled_event) {
 		return;
 	}
+	wdt_capture_hang();
 	watchdog_fired = HALO_WATCHDOG_FIRED_MAGIC;
 	if (wdt_ctx.callback) {
 		wdt_ctx.callback(wdt_ctx.callback_user_data);
@@ -384,3 +463,83 @@ bool halo_watchdog_has_fired(void)
 
 	return fired;
 }
+#ifdef CONFIG_HALO_FILE_MANAGER
+static void wdt_hang_log(const struct halo_watchdog_hang *r, const char *when)
+{
+	static const char *const exc_names[16] = {
+		[2] = "NMI",	   [3] = "HardFault", [4] = "MemManage", [5] = "BusFault",
+		[6] = "UsageFault", [7] = "SecureFault", [11] = "SVCall",  [12] = "DebugMonitor",
+		[14] = "PendSV",   [15] = "SysTick",
+	};
+	uint32_t exc = r->xpsr & 0x1FFU;
+	char where[24];
+
+	if (r->exc_return == 0U) {
+		snprintf(where, sizeof(where), "unknown context");
+	} else if (exc == 0U) {
+		snprintf(where, sizeof(where), "thread");
+	} else if (exc >= 16U) {
+		snprintf(where, sizeof(where), "IRQ %u", exc - 16U);
+	} else {
+		snprintf(where, sizeof(where), "%s", exc_names[exc] ? exc_names[exc] : "exception");
+	}
+	LOG_ERR("%s watchdog reset: thread '%s', pc 0x%08x lr 0x%08x, in %s", when, r->thread,
+		r->pc, r->lr, where);
+	LOG_ERR("  thread pc 0x%08x lr 0x%08x, EXC_RETURN 0x%08x CFSR 0x%08x HFSR 0x%08x "
+		"SHCSR 0x%08x", r->thread_pc, r->thread_lr, r->exc_return, r->cfsr, r->hfsr,
+		r->shcsr);
+}
+
+void halo_watchdog_save_hang(void)
+{
+	if (wdt_hang.magic != WDT_HANG_MAGIC) {
+		return;
+	}
+	struct halo_watchdog_hang r = wdt_hang;
+
+	wdt_hang.magic = 0;
+	r.unread = 1;
+	wdt_hang_log(&r, "Previous");
+	if (halo_file_init() == 0) {
+		int err = halo_settings_set(WDT_HANG_KEY, &r, sizeof(r));
+
+		if (err) {
+			LOG_ERR("Could not save the watchdog record: %d", err);
+		}
+	}
+}
+
+int halo_watchdog_last_hang(struct halo_watchdog_hang *rec)
+{
+	memset(rec, 0, sizeof(*rec));
+	(void)halo_settings_get(WDT_HANG_KEY, rec, sizeof(*rec));
+
+	return rec->magic == WDT_HANG_MAGIC ? 0 : -ENOENT;
+}
+
+void halo_watchdog_report_hang(void)
+{
+	struct halo_watchdog_hang r;
+
+	if (halo_watchdog_last_hang(&r) != 0 || !r.unread) {
+		return;
+	}
+	wdt_hang_log(&r, "Last");
+	r.unread = 0;
+	(void)halo_settings_set(WDT_HANG_KEY, &r, sizeof(r));
+}
+#else /* CONFIG_HALO_FILE_MANAGER */
+void halo_watchdog_save_hang(void)
+{
+}
+
+void halo_watchdog_report_hang(void)
+{
+}
+
+int halo_watchdog_last_hang(struct halo_watchdog_hang *rec)
+{
+	ARG_UNUSED(rec);
+	return -ENOTSUP;
+}
+#endif /* CONFIG_HALO_FILE_MANAGER */

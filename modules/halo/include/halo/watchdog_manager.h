@@ -152,6 +152,50 @@ bool halo_watchdog_local_reset(uint32_t *reset_status, uint32_t *wic_ctrl);
  */
 void halo_watchdog_arm_for_reboot(void);
 
+
+/**
+ * @brief Where the core was when the watchdog's interrupt came, before its reset.
+ *
+ * pc/lr/xpsr are from the interrupted context's exception frame; the
+ * exception number in xpsr bits 8:0 is 0 for a thread, 16 + n for IRQ n.
+ * thread_pc/thread_lr are the current thread's frame when the interrupt came
+ * during a handler. All zero if the frame could not be found.
+ */
+struct halo_watchdog_hang {
+	uint32_t magic;
+	uint32_t pc;
+	uint32_t lr;
+	uint32_t xpsr;
+	uint32_t exc_return;
+	uint32_t thread_pc;
+	uint32_t thread_lr;
+	uint32_t cfsr;
+	uint32_t hfsr;
+	uint32_t shcsr;
+	uint32_t unread;
+	char thread[16];
+};
+
+/**
+ * @brief Save the record from a watchdog reset to the settings file.
+ *
+ * Call on the boot after a watchdog reset, before the full reset that would
+ * lose it. Mounts the filesystem. Does nothing if there is no record.
+ */
+void halo_watchdog_save_hang(void);
+
+/**
+ * @brief Log the saved record once, on the first boot that finds it unread.
+ * Needs the filesystem mounted.
+ */
+void halo_watchdog_report_hang(void);
+
+/**
+ * @brief Read the last saved record.
+ * @return 0 on success, -ENOENT if there is none
+ */
+int halo_watchdog_last_hang(struct halo_watchdog_hang *rec);
+
 #ifdef __cplusplus
 }
 #endif
