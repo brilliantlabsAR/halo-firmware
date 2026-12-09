@@ -7,6 +7,7 @@
 
 #include <zephyr/kernel.h>
 #include <stddef.h>
+#include <halo/fault_record.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -172,29 +173,57 @@ struct halo_watchdog_hang {
 	uint32_t cfsr;
 	uint32_t hfsr;
 	uint32_t shcsr;
-	uint32_t unread;
 	char thread[16];
 };
 
+/** @brief What the boot after a reset that kept RAM found about that reset. */
+struct halo_reset_record {
+	uint32_t magic;
+	uint32_t unread;
+	/** The watchdog interrupt marked the reset */
+	uint8_t watchdog;
+	/** The SoC recorded a reset of this core only (watchdog, lockup or core reset request) */
+	uint8_t local_reset;
+	/** The previous boot left Bluetooth running */
+	uint8_t ble_left_running;
+	/** hang holds the watchdog interrupt's record */
+	uint8_t hang_valid;
+	uint32_t reset_status;
+	struct halo_watchdog_hang hang;
+	/** CPU faults taken before the reset: first, and last when more than one */
+	uint32_t faults;
+	struct halo_fault_entry fault_first;
+	struct halo_fault_entry fault_last;
+	/** Build that reset (frame.GIT_TAG) */
+	char build[16];
+};
+
 /**
- * @brief Save the record from a watchdog reset to the settings file.
+ * @brief Save what is known about a reset that kept RAM to the settings file.
  *
- * Call on the boot after a watchdog reset, before the full reset that would
- * lose it. Mounts the filesystem. Does nothing if there is no record.
+ * Call on the boot after such a reset, before the full reset that would
+ * lose the watchdog and fault records. Mounts the filesystem.
  */
-void halo_watchdog_save_hang(void);
+void halo_watchdog_save_reset_record(bool watchdog, bool local_reset, bool ble_left_running,
+				     uint32_t reset_status);
 
 /**
  * @brief Log the saved record once, on the first boot that finds it unread.
  * Needs the filesystem mounted.
  */
-void halo_watchdog_report_hang(void);
+void halo_watchdog_report_reset_record(void);
 
 /**
  * @brief Read the last saved record.
  * @return 0 on success, -ENOENT if there is none
  */
-int halo_watchdog_last_hang(struct halo_watchdog_hang *rec);
+int halo_watchdog_last_reset(struct halo_reset_record *rec);
+
+/**
+ * @brief Name the context an xPSR exception number stands for: "thread",
+ * "IRQ n", or the system exception's name.
+ */
+const char *halo_watchdog_context_name(uint32_t xpsr, char *buf, size_t len);
 
 #ifdef __cplusplus
 }

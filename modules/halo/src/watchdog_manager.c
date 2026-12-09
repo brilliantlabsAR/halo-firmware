@@ -12,6 +12,7 @@
 #include <zephyr/init.h>
 #include <zephyr/sys/sys_io.h>
 #include <soc.h>
+#include <app_version.h>
 #include <stdio.h>
 #include <string.h>
 #include <cmsis_core.h>
@@ -19,6 +20,7 @@
 #include "halo/watchdog_manager.h"
 #include "halo/pm_manager.h"
 #include "halo/file_manager.h"
+#include "halo/fault_record.h"
 
 LOG_MODULE_REGISTER(halo_watchdog, CONFIG_HALO_LOG_LEVEL);
 
@@ -72,7 +74,8 @@ SYS_INIT(watchdog_sample_reset_cause, PRE_KERNEL_1, 0);
  * the settings file by the next boot, because the full reset that follows
  * does not keep RAM. */
 #define WDT_HANG_MAGIC 0x48414E47 /* 'HANG' */
-#define WDT_HANG_KEY   "system/wdt_hang"
+#define WDT_RESET_MAGIC 0x52535452 /* 'RSTR' */
+#define WDT_RESET_KEY   "system/last_reset"
 static struct halo_watchdog_hang wdt_hang __attribute__((noinit));
 
 #if CONFIG_HALO_WATCHDOG_ALLOW_CALLBACK
@@ -464,80 +467,125 @@ bool halo_watchdog_has_fired(void)
 	return fired;
 }
 #ifdef CONFIG_HALO_FILE_MANAGER
-static void wdt_hang_log(const struct halo_watchdog_hang *r, const char *when)
+static const char *wdt_context(uint32_t xpsr, char *buf, size_t len)
 {
 	static const char *const exc_names[16] = {
 		[2] = "NMI",	   [3] = "HardFault", [4] = "MemManage", [5] = "BusFault",
 		[6] = "UsageFault", [7] = "SecureFault", [11] = "SVCall",  [12] = "DebugMonitor",
 		[14] = "PendSV",   [15] = "SysTick",
 	};
-	uint32_t exc = r->xpsr & 0x1FFU;
-	char where[24];
+	uint32_t exc = xpsr & 0x1FFU;
 
-	if (r->exc_return == 0U) {
-		snprintf(where, sizeof(where), "unknown context");
-	} else if (exc == 0U) {
-		snprintf(where, sizeof(where), "thread");
+	if (exc == 0U) {
+		snprintf(buf, len, "thread");
 	} else if (exc >= 16U) {
-		snprintf(where, sizeof(where), "IRQ %u", exc - 16U);
+		snprintf(buf, len, "IRQ %u", exc - 16U);
 	} else {
-		snprintf(where, sizeof(where), "%s", exc_names[exc] ? exc_names[exc] : "exception");
+		snprintf(buf, len, "%s", exc_names[exc] ? exc_names[exc] : "exception");
 	}
-	LOG_ERR("%s watchdog reset: thread '%s', pc 0x%08x lr 0x%08x, in %s", when, r->thread,
-		r->pc, r->lr, where);
-	LOG_ERR("  thread pc 0x%08x lr 0x%08x, EXC_RETURN 0x%08x CFSR 0x%08x HFSR 0x%08x "
-		"SHCSR 0x%08x", r->thread_pc, r->thread_lr, r->exc_return, r->cfsr, r->hfsr,
-		r->shcsr);
+	return buf;
 }
 
-void halo_watchdog_save_hang(void)
+const char *halo_watchdog_context_name(uint32_t xpsr, char *buf, size_t len)
 {
-	if (wdt_hang.magic != WDT_HANG_MAGIC) {
-		return;
-	}
-	struct halo_watchdog_hang r = wdt_hang;
+	return wdt_context(xpsr, buf, len);
+}
 
+static void wdt_fault_log(const char *which, const struct halo_fault_entry *f)
+{
+	char vec[16];
+	char ctx[16];
+
+	LOG_ERR("  %s fault: %s in %s, thread '%s', pc 0x%08x lr 0x%08x, CFSR 0x%08x "
+		"HFSR 0x%08x MMFAR 0x%08x BFAR 0x%08x",
+		which, wdt_context(f->vector, vec, sizeof(vec)), wdt_context(f->xpsr, ctx, sizeof(ctx)),
+		f->thread, f->pc, f->lr, f->cfsr, f->hfsr, f->mmfar, f->bfar);
+}
+
+static void wdt_record_log(const struct halo_reset_record *r, const char *when)
+{
+	char ctx[16];
+
+	LOG_ERR("%s reset kept RAM: watchdog %u, local reset %u, BLE left running %u, "
+		"reset status 0x%x, %u fault(s), build %s",
+		when, r->watchdog, r->local_reset, r->ble_left_running, r->reset_status, r->faults,
+		r->build);
+	if (r->hang_valid) {
+		const struct halo_watchdog_hang *h = &r->hang;
+
+		LOG_ERR("  watchdog: thread '%s', pc 0x%08x lr 0x%08x, in %s; thread pc 0x%08x "
+			"lr 0x%08x", h->thread, h->pc, h->lr,
+			h->exc_return ? wdt_context(h->xpsr, ctx, sizeof(ctx)) : "unknown context",
+			h->thread_pc, h->thread_lr);
+	}
+	if (r->faults > 0U) {
+		wdt_fault_log("first", &r->fault_first);
+	}
+	if (r->faults > 1U) {
+		wdt_fault_log("last", &r->fault_last);
+	}
+}
+
+void halo_watchdog_save_reset_record(bool watchdog, bool local_reset, bool ble_left_running,
+				     uint32_t reset_status)
+{
+	struct halo_reset_record r = {
+		.magic = WDT_RESET_MAGIC,
+		.unread = 1,
+		.watchdog = watchdog,
+		.local_reset = local_reset,
+		.ble_left_running = ble_left_running,
+		.reset_status = reset_status,
+	};
+
+	if (wdt_hang.magic == WDT_HANG_MAGIC) {
+		r.hang = wdt_hang;
+		r.hang_valid = 1;
+	}
 	wdt_hang.magic = 0;
-	r.unread = 1;
-	wdt_hang_log(&r, "Previous");
+	r.faults = halo_fault_record_take(&r.fault_first, &r.fault_last);
+	strncpy(r.build, STRINGIFY(APP_BUILD_VERSION), sizeof(r.build) - 1);
+
+	wdt_record_log(&r, "Previous");
 	if (halo_file_init() == 0) {
-		int err = halo_settings_set(WDT_HANG_KEY, &r, sizeof(r));
+		int err = halo_settings_set(WDT_RESET_KEY, &r, sizeof(r));
 
 		if (err) {
-			LOG_ERR("Could not save the watchdog record: %d", err);
+			LOG_ERR("Could not save the reset record: %d", err);
 		}
 	}
 }
 
-int halo_watchdog_last_hang(struct halo_watchdog_hang *rec)
+int halo_watchdog_last_reset(struct halo_reset_record *rec)
 {
 	memset(rec, 0, sizeof(*rec));
-	(void)halo_settings_get(WDT_HANG_KEY, rec, sizeof(*rec));
+	(void)halo_settings_get(WDT_RESET_KEY, rec, sizeof(*rec));
 
-	return rec->magic == WDT_HANG_MAGIC ? 0 : -ENOENT;
+	return rec->magic == WDT_RESET_MAGIC ? 0 : -ENOENT;
 }
 
-void halo_watchdog_report_hang(void)
+void halo_watchdog_report_reset_record(void)
 {
-	struct halo_watchdog_hang r;
+	struct halo_reset_record r;
 
-	if (halo_watchdog_last_hang(&r) != 0 || !r.unread) {
+	if (halo_watchdog_last_reset(&r) != 0 || !r.unread) {
 		return;
 	}
-	wdt_hang_log(&r, "Last");
+	wdt_record_log(&r, "Last");
 	r.unread = 0;
-	(void)halo_settings_set(WDT_HANG_KEY, &r, sizeof(r));
+	(void)halo_settings_set(WDT_RESET_KEY, &r, sizeof(r));
 }
 #else /* CONFIG_HALO_FILE_MANAGER */
-void halo_watchdog_save_hang(void)
+void halo_watchdog_save_reset_record(bool watchdog, bool local_reset, bool ble_left_running,
+				     uint32_t reset_status)
 {
 }
 
-void halo_watchdog_report_hang(void)
+void halo_watchdog_report_reset_record(void)
 {
 }
 
-int halo_watchdog_last_hang(struct halo_watchdog_hang *rec)
+int halo_watchdog_last_reset(struct halo_reset_record *rec)
 {
 	ARG_UNUSED(rec);
 	return -ENOTSUP;
