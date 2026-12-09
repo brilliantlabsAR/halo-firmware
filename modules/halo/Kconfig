@@ -165,6 +165,21 @@ config HALO_WATCHDOG_TIMEOUT_MS
 	  Timeout period for the watchdog in milliseconds.
 	  System will reset if not fed within this time.
 
+config HALO_WATCHDOG_BOOT_TIMEOUT_MS
+	int "Watchdog timeout from early boot until the manager starts (milliseconds)"
+	default 10000
+	range 0 26000
+	help
+	  The watchdog is started right after its driver, before the other
+	  drivers, with this timeout; halo_watchdog_init() then takes it over
+	  with HALO_WATCHDOG_TIMEOUT_MS. A hang during driver start-up, or in
+	  main() before the manager starts, then still resets the SoC (its
+	  interrupt comes after this time, the reset after twice it), and an
+	  unconfirmed MCUboot test image that hangs there is rolled back.
+	  The watchdog counts the 160 MHz core clock, so the hardware cannot
+	  hold more than about 26.8 s. 0 leaves the watchdog off until
+	  halo_watchdog_init().
+
 config HALO_WATCHDOG_ALLOW_CALLBACK
 	bool "Allow watchdog callback before reset"
 	default y

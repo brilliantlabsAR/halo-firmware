@@ -281,6 +281,9 @@ int halo_watchdog_init(void)
 		LOG_ERR("Failed to setup watchdog: %d", err);
 		return err;
 	}
+	/* Restart the count, and clear the interrupt if the boot watchdog's
+	 * already came (it stays raised until cleared, and re-enters the NMI) */
+	(void)wdt_feed(wdt_ctx.wdt_dev, wdt_ctx.wdt_channel_id);
 
 	wdt_ctx.initialized = true;
 
@@ -425,13 +428,14 @@ bool halo_watchdog_local_reset(uint32_t *reset_status, uint32_t *wic_ctrl)
 	return boot_reset_status == 0U && !(boot_wic_ctrl & WDT_WICCONTROL_WIC);
 }
 
-void halo_watchdog_arm_for_reboot(void)
+/* Start the watchdog with a timeout, before the manager owns it */
+static void wdt_arm(uint32_t timeout_ms)
 {
 	const struct device *wdt = DEVICE_DT_GET(DT_ALIAS(watchdog0));
 	struct wdt_timeout_cfg cfg = {
 		.flags = WDT_FLAG_RESET_SOC,
 		.window.min = 0U,
-		.window.max = CONFIG_HALO_WATCHDOG_TIMEOUT_MS,
+		.window.max = timeout_ms,
 #if CONFIG_HALO_WATCHDOG_ALLOW_CALLBACK
 		.callback = wdt_callback,
 #endif
@@ -444,6 +448,27 @@ void halo_watchdog_arm_for_reboot(void)
 		(void)wdt_setup(wdt, WDT_OPT_PAUSE_HALTED_BY_DBG);
 	}
 }
+
+void halo_watchdog_arm_for_reboot(void)
+{
+	wdt_arm(CONFIG_HALO_WATCHDOG_TIMEOUT_MS);
+}
+
+#if CONFIG_HALO_WATCHDOG_BOOT_TIMEOUT_MS > 0
+/* Nothing else watches the boot until halo_watchdog_init(): a driver that
+ * hangs in its init (a peripheral left in a bad state by a reset that kept
+ * RAM, say) would otherwise hang the unit until its battery runs out. Runs
+ * right after the watchdog driver (PRE_KERNEL_1 at the device priority). */
+BUILD_ASSERT(CONFIG_KERNEL_INIT_PRIORITY_DEVICE < 51,
+	     "the boot watchdog must start after the watchdog driver");
+
+static int watchdog_arm_at_boot(void)
+{
+	wdt_arm(CONFIG_HALO_WATCHDOG_BOOT_TIMEOUT_MS);
+	return 0;
+}
+SYS_INIT(watchdog_arm_at_boot, PRE_KERNEL_1, 51);
+#endif
 
 bool halo_watchdog_has_fired(void)
 {

@@ -22,6 +22,15 @@ release pages and tags are not publicly reachable.
   that started it. The boot after the reset saves the record to flash
   before Halo's full reset and the next boot logs it once on the console.
 
+### Changed
+
+- The watchdog now starts right after its driver, before the other drivers
+  start, instead of in `main()`. A hang while drivers start, or in `main()`
+  before the watchdog manager takes over, now resets Halo (the watchdog
+  interrupt comes after 10 s and the reset after 20 s,
+  `CONFIG_HALO_WATCHDOG_BOOT_TIMEOUT_MS`), and a newly flashed image that
+  hangs there is rolled back to the previous firmware.
+
 ### Fixed
 
 - The device tests (`applications/halo/tests`) all connect through
