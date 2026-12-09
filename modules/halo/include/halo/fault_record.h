@@ -5,6 +5,8 @@
 #ifndef HALO_FAULT_RECORD_H
 #define HALO_FAULT_RECORD_H
 
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -45,6 +47,23 @@ struct halo_fault_entry {
  * @return the number of fault entries (0 if none), then clears the record
  */
 uint32_t halo_fault_record_take(struct halo_fault_entry *first, struct halo_fault_entry *last);
+
+/**
+ * @brief Whether len bytes at addr lie in tightly coupled RAM (ITCM or DTCM),
+ * where stacks and kernel objects live, so that they can be read from a
+ * fault or watchdog interrupt handler without faulting.
+ */
+bool halo_fault_ram_ok(uint32_t addr, uint32_t len);
+
+/**
+ * @brief Copy the current thread's name for a fault or watchdog record.
+ *
+ * The thread object is range-checked before it is read, and characters
+ * outside printable ASCII are replaced with '?', so a corrupt kernel state
+ * neither faults here nor yields a name that cannot be sent as text. dst is
+ * left empty when there is no usable name.
+ */
+void halo_fault_thread_name(char *dst, size_t len);
 
 #ifdef __cplusplus
 }

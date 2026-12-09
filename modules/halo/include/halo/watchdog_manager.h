@@ -179,7 +179,11 @@ struct halo_watchdog_hang {
 /** @brief What the boot after a reset that kept RAM found about that reset. */
 struct halo_reset_record {
 	uint32_t magic;
-	uint32_t unread;
+	/** Layout version and sizeof(struct halo_reset_record) when saved */
+	uint16_t version;
+	uint16_t size;
+	uint8_t unread;
+	uint8_t reserved[3];
 	/** The watchdog interrupt marked the reset */
 	uint8_t watchdog;
 	/** The SoC recorded a reset of this core only (watchdog, lockup or core reset request) */

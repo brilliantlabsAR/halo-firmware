@@ -76,6 +76,7 @@ SYS_INIT(watchdog_sample_reset_cause, PRE_KERNEL_1, 0);
 #define WDT_HANG_MAGIC 0x48414E47 /* 'HANG' */
 #define WDT_RESET_MAGIC 0x52535452 /* 'RSTR' */
 #define WDT_RESET_KEY   "system/last_reset"
+#define WDT_RESET_VERSION 1 /* bump when struct halo_reset_record changes */
 static struct halo_watchdog_hang wdt_hang __attribute__((noinit));
 
 #if CONFIG_HALO_WATCHDOG_ALLOW_CALLBACK
@@ -83,12 +84,7 @@ static bool wdt_hang_captured;
 
 static bool wdt_stack_ok(uint32_t a)
 {
-	const uint32_t frame = 8 * 4 + 40; /* basic frame plus callee state */
-
-	return a != 0U && (a % 4U) == 0U &&
-	       ((a >= DT_REG_ADDR(DT_NODELABEL(reserved_dtcm)) &&
-		 a + frame <= DT_REG_ADDR(DT_NODELABEL(dtcm)) + DT_REG_SIZE(DT_NODELABEL(dtcm))) ||
-		(a + frame <= DT_REG_ADDR(DT_NODELABEL(itcm)) + DT_REG_SIZE(DT_NODELABEL(itcm))));
+	return halo_fault_ram_ok(a, 8 * 4 + 40); /* basic frame plus callee state */
 }
 
 /* The interrupt entered z_arm_nmi() straight from the vector table, which
@@ -134,14 +130,9 @@ static void wdt_capture_hang(void)
 	r->cfsr = SCB->CFSR;
 	r->hfsr = SCB->HFSR;
 	r->shcsr = SCB->SHCSR;
-
-	k_tid_t t = k_current_get();
-	const char *name = t ? k_thread_name_get(t) : NULL;
-
-	if (name) {
-		strncpy(r->thread, name, sizeof(r->thread) - 1);
-	}
 	r->magic = WDT_HANG_MAGIC;
+	/* Last: it reads kernel state, which may be what is corrupt */
+	halo_fault_thread_name(r->thread, sizeof(r->thread));
 }
 
 static void wdt_callback(const struct device *wdt_dev, int channel_id)
@@ -531,6 +522,8 @@ void halo_watchdog_save_reset_record(bool watchdog, bool local_reset, bool ble_l
 {
 	struct halo_reset_record r = {
 		.magic = WDT_RESET_MAGIC,
+		.version = WDT_RESET_VERSION,
+		.size = sizeof(struct halo_reset_record),
 		.unread = 1,
 		.watchdog = watchdog,
 		.local_reset = local_reset,
@@ -561,7 +554,13 @@ int halo_watchdog_last_reset(struct halo_reset_record *rec)
 	memset(rec, 0, sizeof(*rec));
 	(void)halo_settings_get(WDT_RESET_KEY, rec, sizeof(*rec));
 
-	return rec->magic == WDT_RESET_MAGIC ? 0 : -ENOENT;
+	/* A record from a build with another layout reads as none */
+	if (rec->magic != WDT_RESET_MAGIC || rec->version != WDT_RESET_VERSION ||
+	    rec->size != sizeof(*rec)) {
+		memset(rec, 0, sizeof(*rec));
+		return -ENOENT;
+	}
+	return 0;
 }
 
 void halo_watchdog_report_reset_record(void)
