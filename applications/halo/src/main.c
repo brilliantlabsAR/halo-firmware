@@ -112,6 +112,10 @@ int main(void)
 			 * sys_reboot() with interrupts off; the watchdog then
 			 * resets it and this boot path runs again. */
 			halo_watchdog_arm_for_reboot();
+#ifdef CONFIG_HALO_FILE_MANAGER
+			/* RAM is not kept through the full reset */
+			halo_watchdog_save_reset_record(fired, local, ble_left, reset_status);
+#endif
 #ifdef CONFIG_HALO_PM_MANAGER
 			halo_pm_report_interrupted_entry(fired || local);
 #endif
@@ -185,6 +189,11 @@ int main(void)
 		__ASSERT(false, "Failed to initialize file manager: %d", ret);
 		return ret;
 	}
+#ifdef CONFIG_HALO_WATCHDOG_MANAGER
+	/* What the last reset that kept RAM left behind (watchdog and fault
+	 * records), saved by the boot after it; logged once */
+	halo_watchdog_report_reset_record();
+#endif
 #ifdef CONFIG_HALO_AUDIO_STREAM
 	/* Before the startup sound, so it plays with this unit's polarity */
 	(void)audio_speaker_polarity_load();

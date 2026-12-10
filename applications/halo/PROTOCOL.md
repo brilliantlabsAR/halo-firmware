@@ -217,6 +217,7 @@ System-level service APIs.
 | `wakeup_source()` | None | `string` | Get wakeup source |
 | `get_eui()` | None | `string` | Get device EUI-64 address |
 | `memory()` | None | `table` | Get free memory and the largest allocatable block |
+| `watchdog.last_reset()` | None | `table/nil` | Where the core was at the last watchdog reset, lockup or fault |
 
 #### `frame.HARDWARE_VERSION`
 
@@ -432,6 +433,46 @@ usually much smaller than `free`.
   collectgarbage()
   local m = frame.memory()
   print(m.free, m.largest, m.regions.internal.free, m.regions.itcm.free)
+  ```
+
+#### `frame.watchdog.last_reset()`
+
+Reports what the last reset that kept RAM left behind: a watchdog reset
+after a hang, a reset after a CPU fault, or a CPU lockup. Halo follows such
+a reset with a full reset, and the boot in between saves this record to
+flash, so it survives the full reset, power-off and later boots until the
+next one replaces it (formatting the filesystem erases it). Ordinary
+reboots, OTA updates and wakes from sleep don't change it.
+
+- **Parameters:** None
+- **Returns:** `nil` if there has never been such a reset, else a `table`:
+  - `watchdog`: `true` if the watchdog reset Halo after a hang
+  - `local_reset`: `true` if the SoC recorded a reset of the application
+    core only. With `watchdog` false and no `fault`, this points to a
+    lockup or a core reset request, which leave nothing else behind
+  - `ble_left_running`: `true` if the boot before left Bluetooth running
+  - `reset_status`: the SoC reset status register value
+  - `build`: the 12-character commit of the firmware that reset (as
+    `frame.GIT_TAG`). The addresses below are only meaningful against
+    that build
+  - `faults`: the number of CPU faults taken before the reset
+  - `hang` (when the watchdog's interrupt ran): `thread`, `context`
+    (`"thread"`, `"IRQ n"` or an exception name such as `"UsageFault"`),
+    `pc`, `lr`, and `thread_pc`, `thread_lr`, the thread's own position
+    when the hang was in an interrupt or fault handler
+  - `fault` (the first fault) and `last_fault` (when there were more):
+    `type` (`"HardFault"`, `"UsageFault"`, ...), `context`, `thread`,
+    `pc`, `lr` and the fault status registers `cfsr`, `hfsr`, `mmfar`,
+    `bfar`
+  - Addresses and registers are hexadecimal strings such as `"0x80058484"`
+- **Notes:** The console log shows the same record on the boot after the
+  reset.
+- **Example:**
+  ```lua
+  local r = frame.watchdog.last_reset()
+  if r and r.hang then
+    print(r.build, r.hang.thread, r.hang.context, r.hang.pc)
+  end
   ```
 
 #### `frame.light_sleep([seconds])`

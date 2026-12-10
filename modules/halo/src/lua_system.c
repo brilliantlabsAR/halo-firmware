@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <stdio.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/reboot.h>
@@ -16,6 +17,9 @@
 #include <halo/battery_manager.h>
 #include <halo/pm_manager.h>
 #include <halo/mem_manager.h>
+#ifdef CONFIG_HALO_WATCHDOG_MANAGER
+#include <halo/watchdog_manager.h>
+#endif
 #include <se_service.h>
 #ifdef CONFIG_HALO_BLE_MANAGER
 #include <halo/ble_connection.h>
@@ -236,6 +240,102 @@ static int lua_stay_awake(lua_State *L)
  * @param L Lua state
  * @return 0 (no return values)
  */
+
+#ifdef CONFIG_HALO_WATCHDOG_MANAGER
+static void lua_push_hex(lua_State *L, const char *key, uint32_t v)
+{
+	char b[11];
+
+	snprintf(b, sizeof(b), "0x%08x", v);
+	lua_pushstring(L, b);
+	lua_setfield(L, -2, key);
+}
+
+static void lua_push_fault(lua_State *L, const char *key, const struct halo_fault_entry *f)
+{
+	char b[16];
+
+	lua_newtable(L);
+	lua_pushstring(L, halo_watchdog_context_name(f->vector, b, sizeof(b)));
+	lua_setfield(L, -2, "type");
+	lua_pushstring(L, halo_watchdog_context_name(f->xpsr, b, sizeof(b)));
+	lua_setfield(L, -2, "context");
+	lua_pushstring(L, f->thread);
+	lua_setfield(L, -2, "thread");
+	lua_push_hex(L, "pc", f->pc);
+	lua_push_hex(L, "lr", f->lr);
+	lua_push_hex(L, "cfsr", f->cfsr);
+	lua_push_hex(L, "hfsr", f->hfsr);
+	lua_push_hex(L, "mmfar", f->mmfar);
+	lua_push_hex(L, "bfar", f->bfar);
+	lua_setfield(L, -2, key);
+}
+
+/**
+ * @brief Lua: frame.watchdog.last_reset()
+ *
+ * What the last reset that kept RAM (a watchdog reset, a CPU lockup, a core
+ * reset request) left behind, saved by the boot after it. Addresses are hex
+ * strings, to look up against the build named in `build`.
+ *
+ * @return nil if there has been none, else a table: watchdog, local_reset,
+ *         ble_left_running (booleans), reset_status, build, faults (count),
+ *         and when known: hang = {thread, context, pc, lr, thread_pc,
+ *         thread_lr}, fault and last_fault = {type, context, thread, pc, lr,
+ *         cfsr, hfsr, mmfar, bfar}
+ */
+static int lua_watchdog_last_reset(lua_State *L)
+{
+	struct halo_reset_record r;
+	char b[16];
+
+	if (halo_watchdog_last_reset(&r) != 0) {
+		lua_pushnil(L);
+		return 1;
+	}
+	r.build[sizeof(r.build) - 1] = '\0';
+	r.hang.thread[sizeof(r.hang.thread) - 1] = '\0';
+	r.fault_first.thread[sizeof(r.fault_first.thread) - 1] = '\0';
+	r.fault_last.thread[sizeof(r.fault_last.thread) - 1] = '\0';
+
+	lua_newtable(L);
+	lua_pushboolean(L, r.watchdog);
+	lua_setfield(L, -2, "watchdog");
+	lua_pushboolean(L, r.local_reset);
+	lua_setfield(L, -2, "local_reset");
+	lua_pushboolean(L, r.ble_left_running);
+	lua_setfield(L, -2, "ble_left_running");
+	lua_pushinteger(L, r.reset_status);
+	lua_setfield(L, -2, "reset_status");
+	lua_pushstring(L, r.build);
+	lua_setfield(L, -2, "build");
+	lua_pushinteger(L, r.faults);
+	lua_setfield(L, -2, "faults");
+	if (r.hang_valid) {
+		lua_newtable(L);
+		lua_pushstring(L, r.hang.thread);
+		lua_setfield(L, -2, "thread");
+		lua_pushstring(L, r.hang.exc_return
+				      ? halo_watchdog_context_name(r.hang.xpsr, b, sizeof(b))
+				      : "unknown");
+		lua_setfield(L, -2, "context");
+		lua_push_hex(L, "pc", r.hang.pc);
+		lua_push_hex(L, "lr", r.hang.lr);
+		lua_push_hex(L, "thread_pc", r.hang.thread_pc);
+		lua_push_hex(L, "thread_lr", r.hang.thread_lr);
+		lua_setfield(L, -2, "hang");
+	}
+	if (r.faults > 0U) {
+		lua_push_fault(L, "fault", &r.fault_first);
+	}
+	if (r.faults > 1U) {
+		lua_push_fault(L, "last_fault", &r.fault_last);
+	}
+	return 1;
+}
+#endif /* CONFIG_HALO_WATCHDOG_MANAGER */
+
+
 static int lua_reboot(lua_State *L)
 {
 	LOG_DBG("Rebooting system");
@@ -613,6 +713,13 @@ int lua_open_system_library(lua_State *L)
 
 	lua_pushcfunction(L, lua_reboot);
 	lua_setfield(L, -2, "reboot");
+
+#ifdef CONFIG_HALO_WATCHDOG_MANAGER
+	lua_newtable(L);
+	lua_pushcfunction(L, lua_watchdog_last_reset);
+	lua_setfield(L, -2, "last_reset");
+	lua_setfield(L, -2, "watchdog");
+#endif
 
 	lua_pushcfunction(L, lua_stay_awake);
 	lua_setfield(L, -2, "stay_awake");

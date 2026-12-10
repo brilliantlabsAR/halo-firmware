@@ -12,9 +12,15 @@
 #include <zephyr/init.h>
 #include <zephyr/sys/sys_io.h>
 #include <soc.h>
+#include <app_version.h>
+#include <stdio.h>
+#include <string.h>
+#include <cmsis_core.h>
 
 #include "halo/watchdog_manager.h"
 #include "halo/pm_manager.h"
+#include "halo/file_manager.h"
+#include "halo/fault_record.h"
 
 LOG_MODULE_REGISTER(halo_watchdog, CONFIG_HALO_LOG_LEVEL);
 
@@ -62,12 +68,79 @@ static int watchdog_sample_reset_cause(void)
 }
 SYS_INIT(watchdog_sample_reset_cause, PRE_KERNEL_1, 0);
 
+/* Where the core was when the watchdog interrupt came: written by the first
+ * interrupt (the handler cannot clear the interrupt, so it re-enters until
+ * the reset), kept through the watchdog's reset in noinit RAM, and saved to
+ * the settings file by the next boot, because the full reset that follows
+ * does not keep RAM. */
+#define WDT_HANG_MAGIC 0x48414E47 /* 'HANG' */
+#define WDT_RESET_MAGIC 0x52535452 /* 'RSTR' */
+#define WDT_RESET_KEY   "system/last_reset"
+#define WDT_RESET_VERSION 1 /* bump when struct halo_reset_record changes */
+static struct halo_watchdog_hang wdt_hang __attribute__((noinit));
+
 #if CONFIG_HALO_WATCHDOG_ALLOW_CALLBACK
+static bool wdt_hang_captured;
+
+static bool wdt_stack_ok(uint32_t a)
+{
+	return halo_fault_ram_ok(a, 8 * 4 + 40); /* basic frame plus callee state */
+}
+
+/* The interrupt entered z_arm_nmi() straight from the vector table, which
+ * saved LR (EXC_RETURN) right below the exception frame. The first such
+ * value above this function's stack pointer gives the frame: on PSP for a
+ * thread, right above the saved LR for an interrupt or fault handler. */
+static void wdt_capture_hang(void)
+{
+	struct halo_watchdog_hang *r = &wdt_hang;
+	uint32_t *msp = (uint32_t *)__get_MSP();
+	uint32_t psp = __get_PSP();
+
+	if (wdt_hang_captured) {
+		return;
+	}
+	wdt_hang_captured = true;
+	memset(r, 0, sizeof(*r));
+
+	for (int i = 0; i < 128 && wdt_stack_ok((uint32_t)&msp[i]); i++) {
+		uint32_t v = msp[i];
+
+		if ((v & 0xFFFFFF80U) == 0xFFFFFF80U && v != 0xFFFFFFFFU) {
+			uint32_t f = (v & BIT(2)) ? psp : (uint32_t)&msp[i + 1];
+
+			if (!(v & BIT(5))) {
+				f += 40; /* callee state pushed below the frame */
+			}
+			if (wdt_stack_ok(f)) {
+				r->exc_return = v;
+				r->lr = ((uint32_t *)f)[5];
+				r->pc = ((uint32_t *)f)[6];
+				r->xpsr = ((uint32_t *)f)[7];
+			}
+			break;
+		}
+	}
+	/* The current thread's own frame, when the interrupt came during an
+	 * interrupt or fault handler instead */
+	if ((r->xpsr & 0x1FFU) != 0U && wdt_stack_ok(psp)) {
+		r->thread_lr = ((uint32_t *)psp)[5];
+		r->thread_pc = ((uint32_t *)psp)[6];
+	}
+	r->cfsr = SCB->CFSR;
+	r->hfsr = SCB->HFSR;
+	r->shcsr = SCB->SHCSR;
+	r->magic = WDT_HANG_MAGIC;
+	/* Last: it reads kernel state, which may be what is corrupt */
+	halo_fault_thread_name(r->thread, sizeof(r->thread));
+}
+
 static void wdt_callback(const struct device *wdt_dev, int channel_id)
 {
 	if (wdt_ctx.handled_event) {
 		return;
 	}
+	wdt_capture_hang();
 	watchdog_fired = HALO_WATCHDOG_FIRED_MAGIC;
 	if (wdt_ctx.callback) {
 		wdt_ctx.callback(wdt_ctx.callback_user_data);
@@ -208,6 +281,9 @@ int halo_watchdog_init(void)
 		LOG_ERR("Failed to setup watchdog: %d", err);
 		return err;
 	}
+	/* Restart the count, and clear the interrupt if the boot watchdog's
+	 * already came (it stays raised until cleared, and re-enters the NMI) */
+	(void)wdt_feed(wdt_ctx.wdt_dev, wdt_ctx.wdt_channel_id);
 
 	wdt_ctx.initialized = true;
 
@@ -352,13 +428,14 @@ bool halo_watchdog_local_reset(uint32_t *reset_status, uint32_t *wic_ctrl)
 	return boot_reset_status == 0U && !(boot_wic_ctrl & WDT_WICCONTROL_WIC);
 }
 
-void halo_watchdog_arm_for_reboot(void)
+/* Start the watchdog with a timeout, before the manager owns it */
+static void wdt_arm(uint32_t timeout_ms)
 {
 	const struct device *wdt = DEVICE_DT_GET(DT_ALIAS(watchdog0));
 	struct wdt_timeout_cfg cfg = {
 		.flags = WDT_FLAG_RESET_SOC,
 		.window.min = 0U,
-		.window.max = CONFIG_HALO_WATCHDOG_TIMEOUT_MS,
+		.window.max = timeout_ms,
 #if CONFIG_HALO_WATCHDOG_ALLOW_CALLBACK
 		.callback = wdt_callback,
 #endif
@@ -372,6 +449,27 @@ void halo_watchdog_arm_for_reboot(void)
 	}
 }
 
+void halo_watchdog_arm_for_reboot(void)
+{
+	wdt_arm(CONFIG_HALO_WATCHDOG_TIMEOUT_MS);
+}
+
+#if CONFIG_HALO_WATCHDOG_BOOT_TIMEOUT_MS > 0
+/* Nothing else watches the boot until halo_watchdog_init(): a driver that
+ * hangs in its init (a peripheral left in a bad state by a reset that kept
+ * RAM, say) would otherwise hang the unit until its battery runs out. Runs
+ * right after the watchdog driver (PRE_KERNEL_1 at the device priority). */
+BUILD_ASSERT(CONFIG_KERNEL_INIT_PRIORITY_DEVICE < 51,
+	     "the boot watchdog must start after the watchdog driver");
+
+static int watchdog_arm_at_boot(void)
+{
+	wdt_arm(CONFIG_HALO_WATCHDOG_BOOT_TIMEOUT_MS);
+	return 0;
+}
+SYS_INIT(watchdog_arm_at_boot, PRE_KERNEL_1, 51);
+#endif
+
 bool halo_watchdog_has_fired(void)
 {
 	bool fired = (watchdog_fired == HALO_WATCHDOG_FIRED_MAGIC);
@@ -384,3 +482,136 @@ bool halo_watchdog_has_fired(void)
 
 	return fired;
 }
+#ifdef CONFIG_HALO_FILE_MANAGER
+static const char *wdt_context(uint32_t xpsr, char *buf, size_t len)
+{
+	static const char *const exc_names[16] = {
+		[2] = "NMI",	   [3] = "HardFault", [4] = "MemManage", [5] = "BusFault",
+		[6] = "UsageFault", [7] = "SecureFault", [11] = "SVCall",  [12] = "DebugMonitor",
+		[14] = "PendSV",   [15] = "SysTick",
+	};
+	uint32_t exc = xpsr & 0x1FFU;
+
+	if (exc == 0U) {
+		snprintf(buf, len, "thread");
+	} else if (exc >= 16U) {
+		snprintf(buf, len, "IRQ %u", exc - 16U);
+	} else {
+		snprintf(buf, len, "%s", exc_names[exc] ? exc_names[exc] : "exception");
+	}
+	return buf;
+}
+
+const char *halo_watchdog_context_name(uint32_t xpsr, char *buf, size_t len)
+{
+	return wdt_context(xpsr, buf, len);
+}
+
+static void wdt_fault_log(const char *which, const struct halo_fault_entry *f)
+{
+	char vec[16];
+	char ctx[16];
+
+	LOG_ERR("  %s fault: %s in %s, thread '%s', pc 0x%08x lr 0x%08x, CFSR 0x%08x "
+		"HFSR 0x%08x MMFAR 0x%08x BFAR 0x%08x",
+		which, wdt_context(f->vector, vec, sizeof(vec)), wdt_context(f->xpsr, ctx, sizeof(ctx)),
+		f->thread, f->pc, f->lr, f->cfsr, f->hfsr, f->mmfar, f->bfar);
+}
+
+static void wdt_record_log(const struct halo_reset_record *r, const char *when)
+{
+	char ctx[16];
+
+	LOG_ERR("%s reset kept RAM: watchdog %u, local reset %u, BLE left running %u, "
+		"reset status 0x%x, %u fault(s), build %s",
+		when, r->watchdog, r->local_reset, r->ble_left_running, r->reset_status, r->faults,
+		r->build);
+	if (r->hang_valid) {
+		const struct halo_watchdog_hang *h = &r->hang;
+
+		LOG_ERR("  watchdog: thread '%s', pc 0x%08x lr 0x%08x, in %s; thread pc 0x%08x "
+			"lr 0x%08x", h->thread, h->pc, h->lr,
+			h->exc_return ? wdt_context(h->xpsr, ctx, sizeof(ctx)) : "unknown context",
+			h->thread_pc, h->thread_lr);
+	}
+	if (r->faults > 0U) {
+		wdt_fault_log("first", &r->fault_first);
+	}
+	if (r->faults > 1U) {
+		wdt_fault_log("last", &r->fault_last);
+	}
+}
+
+void halo_watchdog_save_reset_record(bool watchdog, bool local_reset, bool ble_left_running,
+				     uint32_t reset_status)
+{
+	struct halo_reset_record r = {
+		.magic = WDT_RESET_MAGIC,
+		.version = WDT_RESET_VERSION,
+		.size = sizeof(struct halo_reset_record),
+		.unread = 1,
+		.watchdog = watchdog,
+		.local_reset = local_reset,
+		.ble_left_running = ble_left_running,
+		.reset_status = reset_status,
+	};
+
+	if (wdt_hang.magic == WDT_HANG_MAGIC) {
+		r.hang = wdt_hang;
+		r.hang_valid = 1;
+	}
+	wdt_hang.magic = 0;
+	r.faults = halo_fault_record_take(&r.fault_first, &r.fault_last);
+	strncpy(r.build, STRINGIFY(APP_BUILD_VERSION), sizeof(r.build) - 1);
+
+	wdt_record_log(&r, "Previous");
+	if (halo_file_init() == 0) {
+		int err = halo_settings_set(WDT_RESET_KEY, &r, sizeof(r));
+
+		if (err) {
+			LOG_ERR("Could not save the reset record: %d", err);
+		}
+	}
+}
+
+int halo_watchdog_last_reset(struct halo_reset_record *rec)
+{
+	memset(rec, 0, sizeof(*rec));
+	(void)halo_settings_get(WDT_RESET_KEY, rec, sizeof(*rec));
+
+	/* A record from a build with another layout reads as none */
+	if (rec->magic != WDT_RESET_MAGIC || rec->version != WDT_RESET_VERSION ||
+	    rec->size != sizeof(*rec)) {
+		memset(rec, 0, sizeof(*rec));
+		return -ENOENT;
+	}
+	return 0;
+}
+
+void halo_watchdog_report_reset_record(void)
+{
+	struct halo_reset_record r;
+
+	if (halo_watchdog_last_reset(&r) != 0 || !r.unread) {
+		return;
+	}
+	wdt_record_log(&r, "Last");
+	r.unread = 0;
+	(void)halo_settings_set(WDT_RESET_KEY, &r, sizeof(r));
+}
+#else /* CONFIG_HALO_FILE_MANAGER */
+void halo_watchdog_save_reset_record(bool watchdog, bool local_reset, bool ble_left_running,
+				     uint32_t reset_status)
+{
+}
+
+void halo_watchdog_report_reset_record(void)
+{
+}
+
+int halo_watchdog_last_reset(struct halo_reset_record *rec)
+{
+	ARG_UNUSED(rec);
+	return -ENOTSUP;
+}
+#endif /* CONFIG_HALO_FILE_MANAGER */
