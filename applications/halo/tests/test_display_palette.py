@@ -32,7 +32,7 @@ Non-interactive except for eyes: exit code is always 0; judge on-screen.
 import asyncio
 import argparse
 from brilliant_ble import BrilliantBle
-from halo_device_file import safe_teardown
+from halo_device_file import connect_and_break, safe_teardown
 
 HOLD = 16.0  # seconds per screen
 
@@ -171,9 +171,7 @@ async def main():
     args = parser.parse_args()
 
     b = BrilliantBle()
-    name = await b.connect(name=args.name, print_response_handler=lambda s: print(s))
-    # Break main.lua before probing so its output cannot desync await_print.
-    await b.send_break_signal()
+    name = await connect_and_break(b, name=args.name, print_response_handler=lambda s: print(s))
     fw = await b.send_lua("print(frame.FIRMWARE_VERSION)", await_print=True)
     print(f"{name} | firmware {fw}")
 

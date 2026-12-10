@@ -38,7 +38,7 @@ import argparse
 import asyncio
 
 from brilliant_ble import BrilliantBle
-from halo_device_file import safe_teardown
+from halo_device_file import connect_and_break, safe_teardown
 
 FAILURES = []
 
@@ -100,7 +100,8 @@ async def main():
     args = ap.parse_args()
 
     b = BrilliantBle()
-    await b.connect(
+    await connect_and_break(
+        b,
         name=args.name,
         print_response_handler=lambda s: None,
         data_response_handler=lambda d: None,

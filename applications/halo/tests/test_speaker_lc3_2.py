@@ -4,6 +4,7 @@
 # ///
 import asyncio
 from brilliant_ble import BrilliantBle
+from halo_device_file import connect_and_break
 import argparse
 import time
 
@@ -23,7 +24,7 @@ async def main():
     args = parser.parse_args()
 
     b = BrilliantBle()
-    name = await b.connect(name=args.name)
+    name = await connect_and_break(b, name=args.name)
     fw = await b.send_lua("print(frame.FIRMWARE_VERSION)", await_print=True)
     tag = await b.send_lua("print(frame.GIT_TAG)", await_print=True)
     batt = await b.send_lua("print(frame.battery_level())", await_print=True)

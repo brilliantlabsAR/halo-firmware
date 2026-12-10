@@ -107,6 +107,7 @@ struct bma580_data {
 	K_KERNEL_STACK_MEMBER(thread_stack, CONFIG_BMA580_THREAD_STACK_SIZE);
 	struct k_thread thread;
 	struct k_sem gpio_sem;
+	bool thread_started;
 #elif defined(CONFIG_BMA580_TRIGGER_GLOBAL_THREAD)
 	struct k_work work;
 #endif
@@ -711,11 +712,18 @@ int bma580_init_interrupt(const struct device *dev)
 	data->dev = dev;
 
 #if defined(CONFIG_BMA580_TRIGGER_OWN_THREAD)
-	k_sem_init(&data->gpio_sem, 0, K_SEM_MAX_LIMIT);
+	/* This runs again on every resume, but the thread lives for the whole
+	 * boot. Creating it again while it waits on gpio_sem put the same
+	 * thread into the kernel's thread list twice, which loops the list and
+	 * hangs anything that walks it. Start it once. */
+	if (!data->thread_started) {
+		k_sem_init(&data->gpio_sem, 0, K_SEM_MAX_LIMIT);
 
-	k_thread_create(&data->thread, data->thread_stack, CONFIG_BMA580_THREAD_STACK_SIZE,
-			bma580_thread, data, NULL, NULL, K_PRIO_COOP(CONFIG_BMA580_THREAD_PRIORITY),
-			0, K_NO_WAIT);
+		k_thread_create(&data->thread, data->thread_stack,
+				CONFIG_BMA580_THREAD_STACK_SIZE, bma580_thread, data, NULL, NULL,
+				K_PRIO_COOP(CONFIG_BMA580_THREAD_PRIORITY), 0, K_NO_WAIT);
+		data->thread_started = true;
+	}
 #elif defined(CONFIG_BMA580_TRIGGER_GLOBAL_THREAD)
 	data->work.handler = bma580_work_cb;
 #endif

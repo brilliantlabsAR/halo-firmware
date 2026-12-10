@@ -13,7 +13,7 @@ import sys
 import time
 
 from brilliant_ble import BrilliantBle
-from halo_device_file import _Fenced, safe_teardown
+from halo_device_file import _Fenced, connect_and_break, safe_teardown
 
 # One line on purpose: a newline ends a REPL command. Flattens frame.memory()
 # into "key=value" pairs so a single fenced reply carries every field.
@@ -64,10 +64,9 @@ async def main():
     args = parser.parse_args()
 
     b = BrilliantBle()
-    await b.connect(name=args.name, print_response_handler=lambda s: None)
+    await connect_and_break(b, name=args.name, print_response_handler=lambda s: None)
     check = Check()
     try:
-        await b.send_break_signal()
         await b.send_lua(LUA_HELPERS)
         f = _Fenced(b)
 

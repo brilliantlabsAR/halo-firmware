@@ -5,7 +5,7 @@
 import asyncio
 import struct
 from brilliant_ble import BrilliantBle
-from halo_device_file import preserve_main_lua
+from halo_device_file import connect_and_break, preserve_main_lua
 import argparse
 import lz4.block
 
@@ -45,7 +45,7 @@ async def main():
         prints.append(s)
         print(s)
 
-    name = await b.connect(name=args.name, print_response_handler=on_print)
+    name = await connect_and_break(b, name=args.name, print_response_handler=on_print)
     fw = await b.send_lua("print(frame.FIRMWARE_VERSION)", await_print=True)
     tag = await b.send_lua("print(frame.GIT_TAG)", await_print=True)
     batt = await b.send_lua("print(frame.battery_level())", await_print=True)

@@ -13,52 +13,129 @@ release pages and tags are not publicly reachable.
 
 ### Added
 
-- `frame.memory()` reports the memory left for Lua apps: free bytes and the
-  largest single allocation that would succeed, across both heaps and per
-  heap, plus peak use since boot and the Lua VM's own usage.
+- `frame.watchdog.last_reset()` reports where Halo was stuck or faulted
+  before its last reset that kept RAM: a watchdog reset, a reset after a
+  CPU fault, or a CPU lockup. The watchdog's interrupt now records the code
+  address, interrupt or thread that was running, and every CPU fault is
+  recorded on entry to the fault handler, so a fault that locks the core up
+  (which resets it at once, without the watchdog) still leaves the fault
+  that started it. The boot after the reset saves the record to flash
+  before Halo's full reset and the next boot logs it once on the console.
+
+### Changed
+
+- The watchdog now starts right after its driver, before the other drivers
+  start, instead of in `main()`. A hang while drivers start, or in `main()`
+  before the watchdog manager takes over, now resets Halo (the watchdog
+  interrupt comes after 10 s and the reset after 20 s,
+  `CONFIG_HALO_WATCHDOG_BOOT_TIMEOUT_MS`), and a newly flashed image that
+  hangs there is rolled back to the previous firmware.
 
 ### Fixed
 
+- The device tests (`applications/halo/tests`) all connect through
+  `connect_and_break()`, which waits for the link to settle, breaks the
+  running `main.lua` and drains its banner before the test sends anything.
+  Twelve tests used to send Lua straight after connecting, so on a Halo whose
+  installed app runs a main loop they failed with "device didn't respond".
+- Powering off while a Lua app is in `frame.sleep()` no longer waits 3 s
+  and then force-stops the Lua thread. The sleep now ends as soon as the
+  runtime starts shutting down (power-off or Ctrl+D), so Lua exits cleanly
+  and the power-off finishes 3 s sooner.
+
+## [0.8.34] - 2026-12-08
+
+### Added
+
+- `frame.memory()` reports the memory left for Lua apps: free bytes and the
+  largest single allocation that would succeed, across both heaps and per
+  heap, plus peak use since boot and the Lua VM's own usage (#137).
+
+### Changed
+
+- The display bias supply (TPS65132) keeps the configuration register it
+  loads at power-up. A mismatch check that could only set bits never
+  matched on some chips, so the register was written and stored to the
+  chip's EEPROM, which is rated for a limited number of stores, on the
+  first display use of every boot. The output voltages are still checked
+  and set as before (#135).
+
+### Fixed
+
+- Lua API calls that failed silently or with the wrong error now fail
+  clearly (#140):
+  - `frame.speaker.start{}` and `frame.microphone.start{}` raise
+    `Encoder must be "pcm" or "lc3"` for any other encoder name instead of
+    streaming PCM; the microphone also checks `channels` (1 or 2) up front.
+  - Errors for table fields and list entries name the field or entry, for
+    example `bad field 'quality' (string expected, got table)`, instead of
+    `bad argument #-1` (camera `capture{}`, display `polygon`, sound
+    options, `tap_config{}`).
+  - ANCS `get_notification_attributes()` and `get_app_attributes()` return
+    `false, "not_subscribed"` at once without a subscription, instead of
+    `true` and a `"timeout"` 15 s later. A request iOS refuses because
+    notification sharing is not allowed reports `"not_permitted"`.
+  - `frame.display.set_pan()` clamps to -50..50 before storing, so
+    `set_pan(200, 0)` no longer reads back -56.
+  - `frame.sound.play_async()` returns `nil, "speaker is busy", -16` when
+    the speaker is in use, as `play()` does, and both check the preset name
+    first.
+  - `frame.time.zone()` accepts only `+HH:MM` / `-HH:MM`.
+  - `frame.compression.decompress()` decodes stored (uncompressed) blocks,
+    block and content checksums, linked blocks and concatenated frames, and
+    reports a truncated frame (-20) instead of success.
+  - `frame.microphone.read()` rejects a negative count with the right
+    error, and `aad_callback()` keeps the registered callback when its
+    arguments are wrong.
+  - `frame.imu.config{magnetometer={full_scale=N}}` works, and magnetometer
+    readings are scaled by the range in use.
+- `frame.camera.mpix` no longer writes past its arrays: `set_ctrl()` rejects
+  a control id equal to the number of controls, and `set_pipeline()` takes
+  at most 31 values and checks them all before writing. Its error messages
+  print the real values and limits, and the pipeline and statistics
+  buffers alternate as intended (#139).
 - A display whose setup was cut short no longer stays black or garbled
   until the next sleep. Only the panel's first setup write was checked; if
   any later one failed (the I2C bus is shared with the camera and the
   display bias supply), the panel was still marked ready. Every setup write
   is now checked, and a failed setup powers the panel down so the next wake
   sets it up again. A missed brightness write at setup is only logged; the
-  display service sets brightness again right after the wake.
+  display service sets brightness again right after the wake (#144).
 - After a display wake whose setup failed, the display no longer stays stuck
   "on" with a dark panel until the Lua VM restarts. Putting it back into
   power save tried to blank a panel that was held in reset, failed, and left
   `frame.display.power_save(false)` with nothing to do; it now skips a panel
-  that is not up, so the next wake or `power_save(false)` retries the setup.
+  that is not up, so the next wake or `power_save(false)` retries the setup
+  (#144).
 - A display power-off that fails part way no longer leaves the screen black
   until reboot. It stopped at the first rail that would not switch off,
   kept the panel marked ready and reported the suspend as failed, so the
   next wake skipped the setup. It now tries every rail, always sets the
   panel up again on the next wake, and never enables a rail that is still
-  on a second time.
+  on a second time (#144).
 - The display bias supply (TPS65132) switches off again after an output
   enable that went wrong. A failed enable was still counted as on, so the
   chip stayed powered for good after one. If the output voltage cannot be
   read or set, the output is switched off again and the enable reports the
   failure, instead of running the panel at an unchecked voltage; a voltage
-  that was set but could not be stored to the chip's EEPROM is only logged.
+  that was set but could not be stored to the chip's EEPROM is only logged
+  (#144).
 - Camera stream start and stop now hold the shared I2C bus guard, like the
   sensor's init, so a display wake during a photo no longer fails the
-  sensor write. A failed stop write is logged instead of dropped.
+  sensor write. A failed stop write is logged instead of dropped (#144).
 - A failed setup of the display's video link (D-PHY) is retried on the next
   wake instead of leaving the screen black until reboot. The link was marked
   set up before its setup ran, so a failed setup was never tried again. It
   is now marked only after the PLL and lanes are locked, and a wake that
   finds the link unlocked reports an error and powers the panel off, so the
-  next wake sets both up from scratch.
+  next wake sets both up from scratch (#145).
 - Stopping the camera in the middle of a capture (camera sleep, a Lua
   interrupt or restart, a capture error) no longer writes past the end of
   the image buffer. The stop made the camera interface run on to the
   sensor's own end of frame, and the extra lines (16 KB or more) went past
   the buffer, which crashed Halo when the buffer was next freed. A frame in
   progress now ends on its row count before the interface is stopped, and a
-  camera capture error stops the frame at once.
+  camera capture error stops the frame at once (#146).
 - Halo no longer freezes for good when the display's video link goes down
   while the screen is on. The display interface then reported an error for
   every pixel it could not send, tens of thousands of times a second, which
@@ -66,20 +143,36 @@ release pages and tags are not publicly reachable.
   display interface as it was, so the errors started again during boot,
   before the watchdog was armed, and only a flat battery ended it. A burst
   of these errors now turns them off until the display's next wake, which
-  sets the link up again, and the interface is reset at boot.
-- Powering off while a Lua app is in `frame.sleep()` no longer waits 3 s
-  and then force-stops the Lua thread. The sleep now ends as soon as the
-  runtime starts shutting down (power-off or Ctrl+D), so Lua exits cleanly
-  and the power-off finishes 3 s sooner.
+  sets the link up again, and the interface is reset at boot (#146).
+- Halo no longer hangs after a Lua restart followed by standby. The
+  accelerometer driver created its interrupt thread again every time the
+  sensor woke from suspend, while the first thread was still running. That
+  put the thread into the kernel's thread list twice and looped the list,
+  so anything walking it next never finished. The thread is now started
+  once (#149).
+- Halo now always comes back cleanly from a watchdog reset. That reset keeps
+  memory and leaves some hardware as it was, so Halo follows it with a full
+  reset, but only when the watchdog's warning interrupt had run first and
+  left a mark. A reset without the mark booted on top of the stale Bluetooth
+  state, and Halo could stay up but never advertise again until the battery
+  ran flat. Halo now also does the full reset when the chip reports a reset
+  of its own core outside a wake from deep sleep, or when Bluetooth was left
+  running by the previous boot. The watchdog is armed before the full reset
+  is requested, so a request that fails ends in another watchdog reset and a
+  retry, not a hang (#150).
 
 ### Documentation
 
 - `PROTOCOL.md` lists the memory and storage available to Lua apps: about
   121 KB of `/lfs`, about 690 KB of Lua heap with up to about 448 KB for one
   allocation (about 267 KB for a string built by `string.rep` or
-  `table.concat`), and the separate 128 KB camera buffer. `LUA_RUNTIME.md` now
-  describes the two heaps Lua allocates from; its old 1.5 MB / 7.5 MB
-  figures were wrong.
+  `table.concat`), and the separate 128 KB camera buffer. `LUA_RUNTIME.md`
+  now describes the two heaps Lua allocates from; its old 1.5 MB / 7.5 MB
+  figures were wrong (#136).
+- `PROTOCOL.md` no longer lists `frame.SE_REVISION`, which firmware stopped
+  setting; use `frame.get_se_revision()` (#138).
+- The repository has a security policy with a private reporting link and a
+  bug report issue template (#141, #142, #143).
 
 ## [0.8.33] - 2026-11-22
 

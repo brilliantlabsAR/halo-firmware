@@ -81,16 +81,50 @@ int main(void)
 	int ret;
 
 #ifdef CONFIG_HALO_WATCHDOG_MANAGER
-	if (halo_watchdog_has_fired()) {
-		// Reboot on watchdog timeout, make sure everything is fresh
+	/* A reset that kept RAM leaves peripherals (the DSI host, the BLE
+	 * controller) in whatever state the previous boot had them in, so it
+	 * is followed by a full reset through the Secure Enclave. Three signs
+	 * of one, each enough alone: the watchdog interrupt marked its reset;
+	 * the SoC recorded no reset and this is not a wake from deep sleep;
+	 * the previous boot left the BLE stack running. The first misses a
+	 * reset whose interrupt never ran, the second a reset taken during a
+	 * WIC sleep, the third a reset before BLE started. */
+	{
+		bool fired = halo_watchdog_has_fired();
+		uint32_t reset_status;
+		uint32_t wic_ctrl;
+		bool local = halo_watchdog_local_reset(&reset_status, &wic_ctrl);
+		bool ble_left = false;
+
 #ifdef CONFIG_HALO_PM_MANAGER
-		halo_pm_report_interrupted_entry(true);
-		log_panic();
+		if (halo_pm_previous_boot_powered_off()) {
+			local = false;
+		}
 #endif
 #ifdef CONFIG_HALO_BLE_MANAGER
-		halo_ble_conn_prepare_reboot();
+		ble_left = halo_ble_conn_left_running();
 #endif
-		sys_reboot(SYS_REBOOT_COLD);
+		if (fired || local || ble_left) {
+			LOG_WRN("Reset kept RAM (watchdog %d, local reset %d, BLE left running %d, "
+				"reset status 0x%x, WIC 0x%x): full reset",
+				fired, local, ble_left, reset_status, wic_ctrl);
+			/* If the reset request fails, the core stalls in
+			 * sys_reboot() with interrupts off; the watchdog then
+			 * resets it and this boot path runs again. */
+			halo_watchdog_arm_for_reboot();
+#ifdef CONFIG_HALO_FILE_MANAGER
+			/* RAM is not kept through the full reset */
+			halo_watchdog_save_reset_record(fired, local, ble_left, reset_status);
+#endif
+#ifdef CONFIG_HALO_PM_MANAGER
+			halo_pm_report_interrupted_entry(fired || local);
+#endif
+			log_panic();
+#ifdef CONFIG_HALO_BLE_MANAGER
+			halo_ble_conn_prepare_reboot();
+#endif
+			sys_reboot(SYS_REBOOT_COLD);
+		}
 	}
 #endif
 #ifdef CONFIG_HALO_PM_MANAGER
@@ -155,6 +189,11 @@ int main(void)
 		__ASSERT(false, "Failed to initialize file manager: %d", ret);
 		return ret;
 	}
+#ifdef CONFIG_HALO_WATCHDOG_MANAGER
+	/* What the last reset that kept RAM left behind (watchdog and fault
+	 * records), saved by the boot after it; logged once */
+	halo_watchdog_report_reset_record();
+#endif
 #ifdef CONFIG_HALO_AUDIO_STREAM
 	/* Before the startup sound, so it plays with this unit's polarity */
 	(void)audio_speaker_polarity_load();

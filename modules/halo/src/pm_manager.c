@@ -165,6 +165,12 @@ static void pm_entry_trace_stage(enum pm_entry_stage stage, const char *detail)
 	}
 }
 
+bool halo_pm_previous_boot_powered_off(void)
+{
+	return pm_entry_trace.magic == PM_ENTRY_TRACE_MAGIC &&
+	       pm_entry_trace.stage == PM_ENTRY_SOFT_OFF;
+}
+
 void halo_pm_report_interrupted_entry(bool watchdog_reset)
 {
 	if (pm_entry_trace.magic != PM_ENTRY_TRACE_MAGIC) {
