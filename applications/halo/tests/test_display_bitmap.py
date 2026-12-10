@@ -4,6 +4,7 @@
 # ///
 import asyncio
 from brilliant_ble import BrilliantBle
+from halo_device_file import connect_and_break
 import argparse
 
 async def rgb_set_display_palette(b):
@@ -88,11 +89,7 @@ async def main():
     args = parser.parse_args()
 
     b = BrilliantBle()
-    name = await b.connect(name=args.name, print_response_handler=lambda s: print(s))
-    # Break main.lua before probing: its output otherwise lands in the reply
-    # stream and await_print hands it back as the answer to these queries,
-    # shifting every field of the banner below by one.
-    await b.send_break_signal()
+    name = await connect_and_break(b, name=args.name, print_response_handler=lambda s: print(s))
     fw = await b.send_lua("print(frame.FIRMWARE_VERSION)", await_print=True)
     tag = await b.send_lua("print(frame.GIT_TAG)", await_print=True)
     batt = await b.send_lua("print(frame.battery_level())", await_print=True)
