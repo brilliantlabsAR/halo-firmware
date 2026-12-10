@@ -13,6 +13,7 @@
 #include "lua.h"
 #include "lauxlib.h"
 #include <halo/lua_system.h>
+#include <halo/lua_runtime.h>
 #include <halo/lua_service.h>
 #include <halo/battery_manager.h>
 #include <halo/pm_manager.h>
@@ -83,7 +84,9 @@ static int lua_sleep(lua_State *L)
 	/* Each chunk is 100ms, giving responsive interrupt handling */
 	const uint32_t chunk_ms = 100;
 
-	while (total_ms > 0 && !sleep_interrupted) {
+	/* Also stop once the runtime is stopping (power-off, Ctrl+D): it waits
+	 * for this thread, and after 3 s it force-stops it instead. */
+	while (total_ms > 0 && !sleep_interrupted && halo_lua_is_running()) {
 		uint32_t sleep_ms = (total_ms > chunk_ms) ? chunk_ms : total_ms;
 
 		k_sleep(K_MSEC(sleep_ms));

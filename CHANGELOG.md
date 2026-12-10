@@ -43,6 +43,10 @@ release pages and tags are not publicly reachable.
   installed app runs a main loop they failed with "device didn't respond".
 - When one channel of a Lua LC3 frame fails to decode, that channel plays
   silence for the frame instead of repeating the previous one.
+- Powering off while a Lua app is in `frame.sleep()` no longer waits 3 s
+  and then force-stops the Lua thread. The sleep now ends as soon as the
+  runtime starts shutting down (power-off or Ctrl+D), so Lua exits cleanly
+  and the power-off finishes 3 s sooner.
 
 ## [0.8.34] - 2026-12-08
 
