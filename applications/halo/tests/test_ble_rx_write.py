@@ -30,6 +30,7 @@ import argparse
 import asyncio
 
 from brilliant_ble import BrilliantBle
+from halo_device_file import connect_and_break
 
 FAILURES = []
 
@@ -71,11 +72,7 @@ async def main():
     args = parser.parse_args()
 
     b = BrilliantBle()
-    name = await b.connect(name=args.name, print_response_handler=lambda s: None)
-    # The device boots into main.lua, which prints to the same channel as REPL
-    # responses. Flush any stray app output so the first await_print below
-    # reads a REPL reply and not an app line.
-    await b.drain_print_channel()
+    name = await connect_and_break(b, name=args.name, print_response_handler=lambda s: None)
     fw = await b.send_lua("print(frame.FIRMWARE_VERSION)", await_print=True)
     mtu = b._client.mtu_size
     print(f"{name} | firmware {fw} | MTU {mtu}")

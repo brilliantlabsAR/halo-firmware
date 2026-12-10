@@ -25,6 +25,11 @@ zephyr_library_sources_ifdef(CONFIG_HALO_PM_MANAGER src/pm_manager.c)
 
 # Watchdog Manager Component
 zephyr_library_sources_ifdef(CONFIG_HALO_WATCHDOG_MANAGER src/watchdog_manager.c)
+# Fault breadcrumb: route the fault handler entry through fault_record.c
+if(CONFIG_HALO_WATCHDOG_MANAGER AND CONFIG_CPU_CORTEX_M)
+  zephyr_library_sources(src/fault_record.c)
+  zephyr_link_libraries(-Wl,--wrap=z_arm_fault)
+endif()
 
 # LED Manager Component
 zephyr_library_sources_ifdef(CONFIG_HALO_LED_MANAGER src/led_manager.c)

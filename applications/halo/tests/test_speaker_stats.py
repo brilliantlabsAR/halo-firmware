@@ -22,6 +22,7 @@ import os
 import lc3
 import numpy as np
 from brilliant_ble import BrilliantBle
+from halo_device_file import connect_and_break
 
 SR, FB, FS = 16000, 40, 160
 START = ("frame.speaker.start{encoder='lc3', sample_rate=16000, channels=1, "
@@ -80,10 +81,8 @@ def check(name, ok, detail):
 
 async def main(args):
     b = BrilliantBle()
-    await b.connect(name=args.name)
+    await connect_and_break(b, name=args.name)
     b._user_print_response_handler = on_print
-    await b.send_break_signal()
-    await asyncio.sleep(0.5)
     fw = await b.send_lua("print(frame.FIRMWARE_VERSION)", await_print=True)
     print(f"firmware {fw}")
     await b.send_lua("frame.speaker.stop()")

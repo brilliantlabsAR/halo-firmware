@@ -74,6 +74,18 @@ the next test that needs them.
 
 ## Gotchas worth knowing
 
+- **Connect with `connect_and_break()`** from `halo_device_file.py`, never a
+  bare `connect()`. The device boots into its `main.lua`, and an app with a
+  main loop does not answer the REPL, so a test that sends Lua straight after
+  connecting fails with "device didn't respond" on a device with such an app
+  installed. The helper connects, waits for the link to settle, sends a break
+  and drains the `interrupted` banner, so the test starts from a known state
+  (an app that catches the break itself still wins; the tests do not cover
+  that):
+
+  ```python
+  name = await connect_and_break(b, name=args.name, print_response_handler=on_print)
+  ```
 - **The two sleep modes wake differently, by design.** `frame.standby()`
   resumes in place — execution continues with the statement after the call.
   `frame.light_sleep()` restarts the VM — on wake a break hook throws

@@ -27,7 +27,7 @@ import asyncio
 import sys
 
 from brilliant_ble import BrilliantBle
-from halo_device_file import preserve_main_lua
+from halo_device_file import connect_and_break, preserve_main_lua
 
 BANNER = "LSTEST-BOOT"
 RESUMED = "LSTEST-RESUMED-IN-PLACE"
@@ -74,8 +74,7 @@ async def main():
         print(f"[Device output] {s}", end="" if s.endswith("\n") else "\n")
 
     b = BrilliantBle()
-    name = await b.connect(name=args.name, print_response_handler=on_print)
-    await b.send_break_signal()
+    name = await connect_and_break(b, name=args.name, print_response_handler=on_print)
     fw = await b.send_lua("print(frame.FIRMWARE_VERSION)", await_print=True)
     batt = await b.send_lua("print(frame.battery_level())", await_print=True)
     print(f"{name} | firmware {fw} | battery {batt}%")

@@ -148,5 +148,17 @@ void halo_ble_conn_on_mtu_changed(uint8_t conidx, uint16_t mtu);
  */
 void halo_ble_conn_prepare_reboot(void);
 
+/**
+ * @brief Check whether a previous boot left the BLE stack running
+ *
+ * Every orderly way down (deep sleep, a reboot request) marks the BLE state
+ * kept across resets as stopped. Finding it still marked running before
+ * halo_ble_conn_init() means the previous boot was cut short by a reset that
+ * kept RAM: the BLE stack and its controller are in an unknown state.
+ *
+ * @return true if a previous boot left the BLE stack marked running
+ */
+bool halo_ble_conn_left_running(void);
+
 
 #endif /* HALO_BLE_CONNECTION_H */

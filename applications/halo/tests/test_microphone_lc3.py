@@ -34,6 +34,7 @@ from datetime import datetime
 import lc3
 import numpy as np
 from brilliant_ble import BrilliantBle
+from halo_device_file import connect_and_break
 
 audio_buffer = b""  # Global buffer to store incoming LC3 audio data
 
@@ -177,7 +178,7 @@ def parse_args():
 
 async def main(args):
     b = BrilliantBle()
-    name = await b.connect(name=args.name, data_response_handler=receive_data)
+    name = await connect_and_break(b, name=args.name, data_response_handler=receive_data)
     fw = await b.send_lua("print(frame.FIRMWARE_VERSION)", await_print=True)
     tag = await b.send_lua("print(frame.GIT_TAG)", await_print=True)
     batt = await b.send_lua("print(frame.battery_level())", await_print=True)

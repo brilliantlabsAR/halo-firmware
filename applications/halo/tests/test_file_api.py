@@ -8,7 +8,7 @@ Tests the Halo file Lua library over Bluetooth.
 
 import asyncio, sys
 from brilliant_ble import BrilliantBle
-from halo_device_file import safe_teardown
+from halo_device_file import connect_and_break, safe_teardown
 import argparse
 
 
@@ -108,10 +108,7 @@ class TestBluetooth(BrilliantBle):
         return value
 
     async def initialize(self, name=None):
-        name = await self.connect(name=name, print_response_handler=self._on_print)
-        # The device boots into main.lua; break it so the REPL answers and so
-        # its output cannot interleave with the replies below.
-        await self.send_break_signal()
+        name = await connect_and_break(self, name=name, print_response_handler=self._on_print)
         fw = await self.value("frame.FIRMWARE_VERSION")
         tag = await self.value("frame.GIT_TAG")
         batt = await self.value("frame.battery_level()")

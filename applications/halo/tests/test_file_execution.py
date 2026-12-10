@@ -14,7 +14,7 @@ interrupted run cannot leave an infinite-loop main.lua running at every boot.
 
 import asyncio, sys
 from brilliant_ble import BrilliantBle
-from halo_device_file import preserve_main_lua
+from halo_device_file import connect_and_break, preserve_main_lua
 import argparse
 
 
@@ -76,8 +76,7 @@ class TestBluetooth(BrilliantBle):
         raise Exception(f"device didn't respond to: {body}")
 
     async def initialize(self, name=None):
-        name = await self.connect(name=name, print_response_handler=self._on_print)
-        await self.send_break_signal()
+        name = await connect_and_break(self, name=name, print_response_handler=self._on_print)
         ok, fw = await self._probe("return frame.FIRMWARE_VERSION")
         ok, tag = await self._probe("return frame.GIT_TAG")
         ok, batt = await self._probe("return frame.battery_level()")

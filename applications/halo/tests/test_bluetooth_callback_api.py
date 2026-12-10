@@ -10,7 +10,7 @@ a Lua callback, which echoes it back with frame.bluetooth.send().
 import asyncio
 import sys
 from brilliant_ble import BrilliantBle
-from halo_device_file import safe_teardown
+from halo_device_file import connect_and_break, safe_teardown
 import argparse
 
 
@@ -36,15 +36,12 @@ async def main():
         received.extend(chunk)
         print(f"Data: {chunk.decode(errors='replace')}")
 
-    name = await bluetooth.connect(
+    name = await connect_and_break(
+        bluetooth,
         name=args.name,
         print_response_handler=lambda string: print(f"Print: {string}"),
         data_response_handler=on_data,
     )
-    # Break main.lua before probing: its output otherwise lands in the reply
-    # stream and await_print hands it back as the answer to these queries,
-    # shifting every field of the banner below by one.
-    await bluetooth.send_break_signal()
     fw = await bluetooth.send_lua("print(frame.FIRMWARE_VERSION)", await_print=True)
     tag = await bluetooth.send_lua("print(frame.GIT_TAG)", await_print=True)
     batt = await bluetooth.send_lua("print(frame.battery_level())", await_print=True)
