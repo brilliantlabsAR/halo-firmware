@@ -11,6 +11,14 @@ release pages and tags are not publicly reachable.
 
 ## [Unreleased]
 
+### Fixed
+
+- The device tests (`applications/halo/tests`) all connect through
+  `connect_and_break()`, which waits for the link to settle, breaks the
+  running `main.lua` and drains its banner before the test sends anything.
+  Twelve tests used to send Lua straight after connecting, so on a Halo whose
+  installed app runs a main loop they failed with "device didn't respond".
+
 ## [0.8.34] - 2026-12-08
 
 ### Added

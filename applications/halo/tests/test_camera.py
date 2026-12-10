@@ -4,7 +4,7 @@
 # ///
 from aioconsole import ainput
 from brilliant_ble import BrilliantBle
-from halo_device_file import preserve_main_lua
+from halo_device_file import connect_and_break, preserve_main_lua
 import argparse
 import asyncio
 import time
@@ -77,7 +77,8 @@ async def main():
 
     # Connect to bluetooth and upload file
     b = BrilliantBle()
-    name = await b.connect(
+    name = await connect_and_break(
+        b,
         name=args.name,
         print_response_handler=lambda s: print(s),
         data_response_handler=receive_data,

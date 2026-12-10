@@ -1,4 +1,8 @@
-"""Helpers for tests that have to install their own main.lua.
+"""Helpers for the device tests: connecting in a known state, and installing
+a test's own main.lua.
+
+`connect_and_break()` connects and stops whatever main.lua is running. Every
+test connects through it.
 
 Several tests need main.lua to be theirs: the reset path re-runs whatever is
 present, so that is the only way to get a script executing at boot. Doing it
@@ -17,6 +21,27 @@ import asyncio
 from contextlib import asynccontextmanager
 
 _CHUNK = 120
+
+# After connecting, before the break: lets the link finish coming up
+# (encryption, notification subscriptions) so the break is not lost.
+CONNECT_SETTLE_S = 0.5
+
+
+async def connect_and_break(ble, settle=CONNECT_SETTLE_S, **connect_args):
+    """Connect, then break whatever main.lua is running; returns the name.
+
+    The device boots into main.lua, and an app with a main loop does not answer
+    the REPL, so Lua sent straight after connecting times out on a device with
+    such an app installed. A break is the only way to reach a known state (an
+    app that catches the break itself still wins; the tests do not cover that).
+    The break returns after its own short settle, then the 'interrupted' banner
+    it prints is drained so it is not taken as the reply to the next query.
+    """
+    name = await ble.connect(**connect_args)
+    await asyncio.sleep(settle)
+    await ble.send_break_signal()
+    await ble.drain_print_channel()
+    return name
 
 
 class _Fenced:
