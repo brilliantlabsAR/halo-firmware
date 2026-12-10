@@ -30,6 +30,9 @@ release pages and tags are not publicly reachable.
   interrupt comes after 10 s and the reset after 20 s,
   `CONFIG_HALO_WATCHDOG_BOOT_TIMEOUT_MS`), and a newly flashed image that
   hangs there is rolled back to the previous firmware.
+- The startup sound now starts once the boot logo is up, instead of at the
+  same moment, so the speaker amp and the display no longer power up
+  together.
 
 ### Fixed
 
@@ -38,6 +41,8 @@ release pages and tags are not publicly reachable.
   running `main.lua` and drains its banner before the test sends anything.
   Twelve tests used to send Lua straight after connecting, so on a Halo whose
   installed app runs a main loop they failed with "device didn't respond".
+- When one channel of a Lua LC3 frame fails to decode, that channel plays
+  silence for the frame instead of repeating the previous one.
 
 ## [0.8.34] - 2026-12-08
 
