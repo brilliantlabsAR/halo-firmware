@@ -114,8 +114,7 @@ static struct {
 	struct k_sem capture_sem;
 	volatile bool thread_should_exit;
 
-	/* JPEG buffer - points to static buffer */
-	uint8_t *jpeg_buffer;
+	/* Size of the frame in camera_jpeg_buffer, and read positions */
 	size_t jpeg_data_size;
 	size_t raw_pos;
 	size_t jpeg_pos;
@@ -146,7 +145,6 @@ static struct {
 	.vbuf_raw = NULL,
 	.capture_thread_tid = NULL,
 	.thread_should_exit = false,
-	.jpeg_buffer = camera_jpeg_buffer,
 	.jpeg_data_size = 0,
 	.raw_pos = 0,
 	.jpeg_pos = 0,
@@ -199,11 +197,6 @@ static int libmpix_process(struct video_buffer *vbuf_in, struct video_format *fm
 	struct mpix_format fmt = {};
 	int ret;
 
-	if (!camera_state.jpeg_buffer) {
-		LOG_ERR("JPEG buffer not allocated");
-		return -ENOMEM;
-	}
-
 	/* Setup format for libmpix */
 	fmt.width = fmt_in->width;
 	fmt.height = fmt_in->height;
@@ -247,8 +240,7 @@ static int libmpix_process(struct video_buffer *vbuf_in, struct video_format *fm
 	lua_mpix_hooks(&img, &camera_state.palette);
 
 	/* Convert the image and store it into the output buffer */
-	ret = mpix_image_to_buf(&img, camera_state.jpeg_buffer,
-				CONFIG_HALO_LUA_CAMERA_JPEG_BUFFER_SIZE);
+	ret = mpix_image_to_buf(&img, camera_jpeg_buffer, sizeof(camera_jpeg_buffer));
 	if (ret) {
 		LOG_ERR("Failed to encode JPEG: %d", ret);
 		mpix_image_free(&img);
@@ -806,10 +798,6 @@ static int lua_camera_capture(lua_State *L)
 		return luaL_error(L, "camera failed to wake: %d", ret);
 	}
 
-	if (camera_state.jpeg_buffer == NULL) {
-		return luaL_error(L, "JPEG buffer not allocated");
-	}
-
 	/* Ensure capture thread is running */
 	if (camera_state.capture_thread_tid == NULL) {
 		ret = camera_thread_start();
@@ -973,10 +961,6 @@ static int lua_camera_read(lua_State *L)
 		return luaL_error(L, "bytes must be greater than 0");
 	}
 
-	if (camera_state.jpeg_buffer == NULL) {
-		return luaL_error(L, "JPEG buffer not allocated");
-	}
-
 	/* Nothing to hand out while the capture thread owns the buffer (the
 	 * encoder may be writing it, and jpeg_data_size can already belong to
 	 * the next, possibly smaller, frame while jpeg_pos still belongs to
@@ -989,8 +973,7 @@ static int lua_camera_read(lua_State *L)
 	size_t remaining =
 		MIN(bytes_requested, camera_state.jpeg_data_size - camera_state.jpeg_pos);
 	if (remaining > 0) {
-		lua_pushlstring(L, (char *)camera_state.jpeg_buffer + camera_state.jpeg_pos,
-				remaining);
+		lua_pushlstring(L, (char *)camera_jpeg_buffer + camera_state.jpeg_pos, remaining);
 		camera_state.jpeg_pos += remaining;
 	} else {
 		lua_pushnil(L);
