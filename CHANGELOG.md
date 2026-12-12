@@ -11,6 +11,8 @@ release pages and tags are not publicly reachable.
 
 ## [Unreleased]
 
+## [0.8.35] - 2026-12-13
+
 ### Added
 
 - `frame.watchdog.last_reset()` reports where Halo was stuck or faulted
@@ -20,7 +22,8 @@ release pages and tags are not publicly reachable.
   recorded on entry to the fault handler, so a fault that locks the core up
   (which resets it at once, without the watchdog) still leaves the fault
   that started it. The boot after the reset saves the record to flash
-  before Halo's full reset and the next boot logs it once on the console.
+  before Halo's full reset and the next boot logs it once on the console
+  (#153).
 
 ### Changed
 
@@ -29,10 +32,14 @@ release pages and tags are not publicly reachable.
   before the watchdog manager takes over, now resets Halo (the watchdog
   interrupt comes after 10 s and the reset after 20 s,
   `CONFIG_HALO_WATCHDOG_BOOT_TIMEOUT_MS`), and a newly flashed image that
-  hangs there is rolled back to the previous firmware.
+  hangs there is rolled back to the previous firmware (#153).
 - The startup sound now starts once the boot logo is up, instead of at the
   same moment, so the speaker amp and the display no longer power up
-  together.
+  together (#147).
+- The camera driver uses its JPEG buffer directly instead of through a
+  constant pointer. The camera state is now all zero at startup and moves
+  from `.data` to `.bss`, so the image is about 17 KB smaller and that
+  block is no longer copied into RAM at every boot (#154).
 
 ### Fixed
 
@@ -40,13 +47,19 @@ release pages and tags are not publicly reachable.
   `connect_and_break()`, which waits for the link to settle, breaks the
   running `main.lua` and drains its banner before the test sends anything.
   Twelve tests used to send Lua straight after connecting, so on a Halo whose
-  installed app runs a main loop they failed with "device didn't respond".
+  installed app runs a main loop they failed with "device didn't respond"
+  (#152).
 - When one channel of a Lua LC3 frame fails to decode, that channel plays
-  silence for the frame instead of repeating the previous one.
+  silence for the frame instead of repeating the previous one (#147).
 - Powering off while a Lua app is in `frame.sleep()` no longer waits 3 s
   and then force-stops the Lua thread. The sleep now ends as soon as the
   runtime starts shutting down (power-off or Ctrl+D), so Lua exits cleanly
-  and the power-off finishes 3 s sooner.
+  and the power-off finishes 3 s sooner (#148).
+- `frame.display.bitmap()` stops at the screen edge instead of visiting
+  every scaled pixel, so a large, scaled or partly off-screen bitmap no
+  longer keeps Lua busy (a 128x128 bitmap at scale 32 took 2.7 s and now
+  takes 15 ms) or delays Ctrl+C. What is drawn on screen is unchanged
+  (#155).
 
 ## [0.8.34] - 2026-12-08
 
