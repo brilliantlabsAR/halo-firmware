@@ -718,10 +718,7 @@ static int lua_display_bitmap(lua_State *L)
 		return luaL_error(L, "scale factors must be positive integers");
 	}
 
-	/* The scale loops use int counters and every scaled pixel is visited,
-	 * so an oversized factor is either an overflowed, never-ending loop or
-	 * a very long one drawing off screen. Nothing larger than the display
-	 * can be meant. */
+	/* Validate the scale before narrowing it to the canvas dimensions. */
 	if (x_scale > LOG_WIDTH || y_scale > LOG_HEIGHT) {
 		return luaL_error(L, "scale factors must not exceed the display size");
 	}
@@ -748,13 +745,15 @@ static int lua_display_bitmap(lua_State *L)
 
 	/* Handle RGB888 direct rendering */
 	if (color_format == 0) {
+		if (x >= LOG_WIDTH || y >= LOG_HEIGHT) {
+			return 0;
+		}
 		return rgb_display_bitmap(x, y, width, data_len / (width * 3), pixel_data,
 					  data_len);
 	}
 
 	/* Prepare palette (OPTIMIZATION: pre-convert all colors) */
 	Color palette_rgb[16];
-	bool use_custom_palette = false;
 
 	if (palette_data_str != NULL && custom_palette_len >= 3 && custom_palette_len % 3 == 0) {
 		/* Use custom RGB palette */
@@ -770,7 +769,6 @@ static int lua_display_bitmap(lua_State *L)
 		if (num_colors < 16) {
 			memset(&palette_rgb[num_colors], 0, (16 - num_colors) * sizeof(Color));
 		}
-		use_custom_palette = true;
 	} else {
 		/* Global palette is stored as RGB: pack it directly. */
 		for (int i = 0; i < 16; i++) {
@@ -778,7 +776,6 @@ static int lua_display_bitmap(lua_State *L)
 						   display_state.global_palette[i].g,
 						   display_state.global_palette[i].b);
 		}
-		use_custom_palette = false;
 	}
 
 	/* Calculate bits per pixel and pixels per byte */
@@ -807,60 +804,35 @@ static int lua_display_bitmap(lua_State *L)
 		return luaL_error(L, "invalid data length for given width and color format");
 	}
 
-	/* Render bitmap (OPTIMIZED: single lookup per pixel) */
-	for (lua_Integer i = 0; i < height; i++) {
-		for (lua_Integer j = 0; j < width; j++) {
-			size_t pixel_index = i * width + j;
-			size_t byte_index = pixel_index / pixels_per_byte;
-			size_t bit_offset;
+	if (x >= LOG_WIDTH || y >= LOG_HEIGHT) {
+		return 0;
+	}
 
-			switch (bits_per_pixel) {
-			case 1: // 1-bit
-				bit_offset = 7 - (pixel_index % pixels_per_byte);
-				break;
-			case 2: // 2-bit
-				bit_offset = 6 - ((pixel_index % pixels_per_byte) * 2);
-				break;
-			case 4: // 4-bit
-				bit_offset = (pixel_index % pixels_per_byte) ? 0 : 4;
-				break;
-			default:
-				bit_offset = 0;
+	/* A Lua break or power request cannot interrupt a native draw. Clip
+	 * before expanding pixels, keeping the original packed row stride.
+	 */
+	int sx = (int)x_scale, sy = (int)y_scale;
+
+	for (int i = 0, dy = (int)y; i < height && dy < LOG_HEIGHT; i++, dy += sy) {
+		int end_y = MIN(dy + sy, LOG_HEIGHT);
+
+		for (int j = 0, dx = (int)x; j < width && dx < LOG_WIDTH; j++, dx += sx) {
+			size_t pixel = (size_t)i * (size_t)width + j;
+			uint8_t byte = pixel_data[pixel / pixels_per_byte];
+			int shift = 8 - (1 + pixel % pixels_per_byte) * bits_per_pixel;
+			int index = (byte >> shift) & ((1 << bits_per_pixel) - 1);
+
+			/* Zero is transparent. An offset never wraps the palette. */
+			if (index == 0 || index + (int)palette_offset > 15) {
+				continue;
 			}
 
-			uint8_t color_index;
-			if (byte_index >= data_len) {
-				color_index = 0;
-			} else {
-				uint8_t byte_val = pixel_data[byte_index];
-				color_index =
-					(byte_val >> bit_offset) & ((1 << bits_per_pixel) - 1);
+			Color color = palette_rgb[index + (int)palette_offset];
+			int end_x = MIN(dx + sx, LOG_WIDTH);
 
-				/* Skip transparent pixels (index 0) */
-				if (color_index == 0) {
-					continue;
-				}
-
-				/* palette_offset shifts linearly and never wraps:
-				 * an index pushed past the palette is skipped, so
-				 * an offset can neither reach the VOID entry nor
-				 * alias back to a low colour. */
-				color_index += palette_offset;
-				if (color_index > 15) {
-					continue;
-				}
-			}
-
-			/* Get color from pre-converted palette */
-			Color pixel_color = palette_rgb[color_index];
-
-			/* Apply scaling */
-			for (int xs = 0; xs < x_scale; xs++) {
-				for (int ys = 0; ys < y_scale; ys++) {
-					lua_Integer dest_x = x + j * x_scale + xs;
-					lua_Integer dest_y = y + i * y_scale + ys;
-					canvas_set_pixel(&display_state.canvas, dest_x, dest_y,
-							 pixel_color);
+			for (int px = dx; px < end_x; px++) {
+				for (int py = dy; py < end_y; py++) {
+					canvas_set_pixel(&display_state.canvas, px, py, color);
 				}
 			}
 		}
