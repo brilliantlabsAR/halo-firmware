@@ -479,13 +479,15 @@ int halo_ble_battery_init(bool reset)
 {
 	int ret;
 
-	/* Initialize synchronization primitives */
-	k_sem_init(&bas_ctx.notify_sem, 1, 1);
-	k_mutex_init(&bas_ctx.lock);
-
-	if (bas_ctx.initialized == BPS_INIT_MAGIC) {
+	/* bas_ctx can survive reset. The service registry and callback list
+	 * are rebuilt on each boot. Never reinitialize a live semaphore. */
+	if (bas_ctx.initialized == BPS_INIT_MAGIC &&
+	    halo_ble_service_is_registered(&battery_service)) {
 		return 0;
 	}
+	bas_ctx.initialized = 0;
+	k_sem_init(&bas_ctx.notify_sem, 1, 1);
+	k_mutex_init(&bas_ctx.lock);
 
 	/* Register GATT user service */
 	if (reset) {
@@ -558,7 +560,8 @@ int halo_ble_battery_init(bool reset)
 
 int halo_ble_battery_deinit(void)
 {
-	if (bas_ctx.initialized != BPS_INIT_MAGIC) {
+	if (bas_ctx.initialized != BPS_INIT_MAGIC ||
+	    !halo_ble_service_is_registered(&battery_service)) {
 		return 0;
 	}
 
