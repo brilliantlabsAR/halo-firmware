@@ -14,6 +14,7 @@
 #include "lauxlib.h"
 
 #include <halo/lua_button.h>
+#include <halo/lua_system.h>
 #include <halo/lua_service.h>
 #include <halo/lua_runtime.h>
 #include <halo/pm_manager.h>
@@ -239,19 +240,21 @@ static void button_event_cb_long_press_level3(const struct device *dev, enum but
 
 	LOG_INF("15 second hold triggered - level 3");
 
-	/* Everything that can refuse must refuse BEFORE the filesystem is wiped.
-	 * halo_file_format() is irreversible, so a failure after it leaves a
-	 * blank-but-running device - which is how a failed ship mode used to
-	 * destroy /lfs and the bond table while staying powered up. */
-	if (halo_battery_is_charging()) {
-		LOG_WRN("Cannot enter ship mode while charging");
-		return;
-	}
-
 	const struct device *sm = DEVICE_DT_GET(DT_ALIAS(shutdown));
 
 	if (!device_is_ready(sm)) {
 		LOG_ERR("Ship mode device not ready - not formatting");
+		return;
+	}
+
+	int present = halo_ship_claim();
+
+	if (present > 0) {
+		LOG_WRN("Cannot enter ship mode while charging");
+		return;
+	}
+	if (present < 0) {
+		LOG_ERR("Ship mode unavailable: %d - not formatting", present);
 		return;
 	}
 
@@ -284,24 +287,21 @@ static void button_event_cb_long_press_level3(const struct device *dev, enum but
 		LOG_ERR("Factory reset failed: %d - rebooting", ret);
 		k_sleep(K_MSEC(100));
 		sys_reboot(SYS_REBOOT_COLD);
+		return;
 	}
 
 	/* Give time for log messages to be sent */
 	k_sleep(K_MSEC(100));
 
-	/* Enter ship mode (shutdown) */
-	shutdown(sm);
-
-	/* Unreachable when the PMIC honours it. shutdown() only asserts a GPIO
-	 * and returns 0, so its return value cannot report refusal - reaching
-	 * this line at all IS the failure signal. The PMIC ignores ship mode
-	 * while external power is present, and halo_battery_is_charging() does
-	 * not necessarily catch that: despite the channel name it reports the
-	 * charger's state pin, not a current (SENSOR_CHAN_GAUGE_STDBY_CURRENT in
-	 * the vbat driver returns that GPIO), so power delivered outside the
-	 * charge path leaves it reading false. There is no VBUS sense line on
-	 * this board to test directly, so recovery is the backstop. */
-	k_sleep(K_MSEC(500));
+	/* The charger may have been attached during the erase. At this point
+	 * the wipe cannot be undone. Skip SM and reboot into the clean state. */
+	present = halo_battery_charger_present();
+	if (present == 0) {
+		shutdown(sm);
+		k_sleep(K_MSEC(500));
+	} else {
+		LOG_WRN("Ship mode blocked after reset: CHG_DET=%d", present);
+	}
 
 	LOG_ERR("Ship mode refused (external power?) - rebooting into factory state");
 	k_sleep(K_MSEC(100));
