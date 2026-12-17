@@ -22,6 +22,7 @@ typedef enum {
 	HALO_LED_STATE_BLINK_FAST,    /**< Fast blink (2Hz) */
 	HALO_LED_STATE_BREATHING,     /**< Breathing (fully charged on the charger) */
 	HALO_LED_STATE_PAIRING,       /**< Pairing mode indicator */
+	HALO_LED_STATE_DIM,           /**< Attached, charge activity unconfirmed */
 } halo_led_state_t;
 
 /**
