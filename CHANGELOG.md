@@ -11,6 +11,15 @@ release pages and tags are not publicly reachable.
 
 ## [Unreleased]
 
+## [0.8.36] - 2026-12-17
+
+### Changed
+
+- The Bluetooth Battery Level characteristic no longer reports a placeholder
+  0 % or 100 % before the first good battery reading. Until then a read
+  returns an ATT error, and notifications start with the first good value.
+  Notifications are coalesced and no longer delay charger handling (#157).
+
 ### Fixed
 
 - The charging light stays on while Halo charges in standby. Every standby
@@ -19,16 +28,16 @@ release pages and tags are not publicly reachable.
   dead. The light is now worked out from the live charger state on suspend,
   on charger edges and on resume: dim when a charger is attached, bright
   once the charger reports charging, breathing when nearly full. Light
-  sleep, deep sleep and a powered-off Halo stay dark.
+  sleep, deep sleep and a powered-off Halo stay dark (#157).
 - `frame.ship_mode()` and the 15 s hold check the charger input twice before
   cutting power, and `frame.ship_mode()` reports a refusal (`false` and a
   reason) instead of success while a charger is attached. After the cut-off
-  request the ship pin is released again if power stays up.
+  request the ship pin is released again if power stays up (#157).
 - A battery reading whose ADC conversion never completes no longer blocks
   startup or the battery service. The read gives up after 100 ms and the
-  next one starts clean.
+  next one starts clean (#157).
 - A charger plug or unplug during a battery reading is no longer missed, and
-  a failed reading no longer leaves the charger interrupt switched off.
+  a failed reading no longer leaves the charger interrupt switched off (#157).
 
 ## [0.8.35] - 2026-12-13
 
