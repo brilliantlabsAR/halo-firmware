@@ -532,6 +532,29 @@ int halo_display_boot_logo_hide(void)
  * Lua API Functions - Color Palette Management
  * ============================================================================ */
 
+static lua_Integer palette_index(lua_State *L)
+{
+	static const char *const color_names[] = {"VOID",      "WHITE",     "GREY",    "RED",
+					    "PINK",      "DARKBROWN", "BROWN",   "ORANGE",
+					    "YELLOW",    "DARKGREEN", "GREEN",   "LIGHTGREEN",
+					    "NIGHTBLUE", "SEABLUE",   "SKYBLUE", "CLOUDBLUE"};
+
+	if (lua_isinteger(L, 1)) {
+		return lua_tointeger(L, 1);
+	}
+	if (!lua_isstring(L, 1)) {
+		return luaL_error(L, "color_index must be integer (0-15) or string color name");
+	}
+	const char *name = lua_tostring(L, 1);
+
+	for (size_t i = 0; i < ARRAY_SIZE(color_names); ++i) {
+		if (strcasecmp(name, color_names[i]) == 0) {
+			return i;
+		}
+	}
+	return luaL_error(L, "invalid color name: %s", name);
+}
+
 /**
  * @brief Lua: frame.display.assign_color_ycbcr(index, y, cb, cr)
  *
@@ -539,31 +562,7 @@ int halo_display_boot_logo_hide(void)
  */
 static int lua_display_assign_color_ycbcr(lua_State *L)
 {
-	static const char *color_names[] = {"VOID",      "WHITE",     "GREY",    "RED",
-					    "PINK",      "DARKBROWN", "BROWN",   "ORANGE",
-					    "YELLOW",    "DARKGREEN", "GREEN",   "LIGHTGREEN",
-					    "NIGHTBLUE", "SEABLUE",   "SKYBLUE", "CLOUDBLUE"};
-
-	lua_Integer color_index;
-
-	if (lua_isinteger(L, 1)) {
-		color_index = lua_tointeger(L, 1);
-	} else if (lua_isstring(L, 1)) {
-		const char *name = lua_tostring(L, 1);
-		color_index = -1;
-		for (int i = 0; i < ARRAY_SIZE(color_names); i++) {
-			if (strcasecmp(name, color_names[i]) == 0) {
-				color_index = i; // 0-based index
-				break;
-			}
-		}
-		if (color_index == -1) {
-			return luaL_error(L, "invalid color name: %s", name);
-		}
-	} else {
-		return luaL_error(L, "color_index must be integer (0-15) or string color name");
-	}
-
+	lua_Integer color_index = palette_index(L);
 	lua_Integer y = luaL_checkinteger(L, 2);
 	lua_Integer cb = luaL_checkinteger(L, 3);
 	lua_Integer cr = luaL_checkinteger(L, 4);
@@ -600,31 +599,7 @@ static int lua_display_assign_color_ycbcr(lua_State *L)
  */
 static int lua_display_assign_color(lua_State *L)
 {
-	static const char *color_names[] = {"VOID",      "WHITE",     "GREY",    "RED",
-					    "PINK",      "DARKBROWN", "BROWN",   "ORANGE",
-					    "YELLOW",    "DARKGREEN", "GREEN",   "LIGHTGREEN",
-					    "NIGHTBLUE", "SEABLUE",   "SKYBLUE", "CLOUDBLUE"};
-
-	lua_Integer color_index;
-
-	if (lua_isinteger(L, 1)) {
-		color_index = lua_tointeger(L, 1);
-	} else if (lua_isstring(L, 1)) {
-		const char *name = lua_tostring(L, 1);
-		color_index = -1;
-		for (int i = 0; i < ARRAY_SIZE(color_names); i++) {
-			if (strcasecmp(name, color_names[i]) == 0) {
-				color_index = i; // 0-based index
-				break;
-			}
-		}
-		if (color_index == -1) {
-			return luaL_error(L, "invalid color name: %s", name);
-		}
-	} else {
-		return luaL_error(L, "color_index must be integer (0-15) or string color name");
-	}
-
+	lua_Integer color_index = palette_index(L);
 	lua_Integer r = luaL_checkinteger(L, 2);
 	lua_Integer g = luaL_checkinteger(L, 3);
 	lua_Integer b = luaL_checkinteger(L, 4);
