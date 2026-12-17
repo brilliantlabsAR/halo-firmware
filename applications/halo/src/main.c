@@ -165,11 +165,10 @@ int main(void)
 #endif
 
 #ifdef CONFIG_HALO_LED_MANAGER
-	/* Initialize LED manager */
+	/* Indicator and gauge failure must not strand BLE recovery. */
 	ret = halo_led_init();
 	if (ret < 0) {
-		__ASSERT(false, "Failed to initialize LED manager: %d", ret);
-		return ret;
+		LOG_ERR("Failed to initialize LED manager: %d", ret);
 	}
 #endif
 
@@ -177,8 +176,7 @@ int main(void)
 	/* Initialize battery manager */
 	ret = halo_battery_init();
 	if (ret < 0) {
-		__ASSERT(false, "Failed to initialize battery manager: %d", ret);
-		return ret;
+		LOG_ERR("Failed to initialize battery manager: %d", ret);
 	}
 #endif
 

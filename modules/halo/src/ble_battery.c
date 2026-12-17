@@ -156,12 +156,18 @@ static void on_att_read_get(uint8_t conidx, uint8_t user_lid, uint16_t token, ui
 
 	switch (att_idx) {
 	case BAS_IDX_BATTERY_LEVEL_VAL:
+		/* Keep the same GATT handles if VBAT did not start. Do not
+		 * report the startup placeholder as a measurement. */
+		if (halo_battery_get_voltage() <= 0) {
+			status = ATT_ERR_UNLIKELY_ERR;
+			break;
+		}
 		/* Read current battery level */
 		att_val_len = 1;
 		status = co_buf_alloc(&p_buf, GATT_BUFFER_HEADER_LEN, att_val_len,
 				      GATT_BUFFER_TAIL_LEN);
 		if (status == CO_BUF_ERR_NO_ERROR && p_buf != NULL) {
-			*co_buf_data(p_buf) = bas_ctx.battery_level;
+			*co_buf_data(p_buf) = (uint8_t)halo_battery_get_level();
 		}
 		break;
 
@@ -181,7 +187,12 @@ static void on_att_read_get(uint8_t conidx, uint8_t user_lid, uint16_t token, ui
 		status = co_buf_alloc(&p_buf, GATT_BUFFER_HEADER_LEN, att_val_len,
 				      GATT_BUFFER_TAIL_LEN);
 		if (status == CO_BUF_ERR_NO_ERROR && p_buf != NULL) {
-			*co_buf_data(p_buf) = bas_ctx.battery_state;
+			if (halo_battery_get_level() < 0) {
+				*co_buf_data(p_buf) = BPS_PRESENCE_UNKNOWN | BPS_CHARGING_UNKNOWN |
+						      BPS_DISCHARGING_UNKNOWN | BPS_LEVEL_UNKNOWN;
+			} else {
+				*co_buf_data(p_buf) = bas_ctx.battery_state;
+			}
 		}
 		break;
 
