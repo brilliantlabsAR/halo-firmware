@@ -28,7 +28,7 @@ LOG_MODULE_REGISTER(halo_battery, CONFIG_HALO_LOG_LEVEL);
 
 /* Battery manager context */
 static struct {
-	bool initialized;
+	atomic_t initialized;
 	struct halo_battery_info info;
 
 	/* Devices */
@@ -42,8 +42,10 @@ static struct {
 	bool attached;
 	bool stat_ready;
 	bool last_active;
-	bool standby;
-	bool suspended;
+	atomic_t standby;
+	atomic_t suspended;
+	int64_t sampled_ms;
+	bool sample_retry;
 	struct gpio_callback stat_cb;
 	atomic_t stat_edge_ms;
 	struct k_work_delayable charge_work;
@@ -80,6 +82,10 @@ static struct {
 
 /* The VBAT driver uses one ADC buffer and one divider. */
 static K_MUTEX_DEFINE(sample_lock);
+/* Read a disconnected sleeping gauge less often, but never report an
+ * indefinitely old sample as new to Noa's 15-second heartbeat. */
+#define STANDBY_SAMPLE_MS 30000
+#define SAMPLE_MAX_AGE_MS 60000
 /* A BLE subscriber may wait for notification credit. Do not block the
  * LED, PM resume or GPIO reads behind a callback. */
 static K_MUTEX_DEFINE(callback_lock);
@@ -251,6 +257,12 @@ static void retry_indicator(void)
 	}
 }
 
+/* Call only under the manager lock. */
+static bool sample_expired(int64_t age_ms)
+{
+	return !bat_mgr_ctx.info.voltage_mv || k_uptime_get() - bat_mgr_ctx.sampled_ms >= age_ms;
+}
+
 /* Called with the manager lock held. Never sample voltage to draw the LED. */
 static void update_charge_led(void)
 {
@@ -276,7 +288,8 @@ static void update_charge_led(void)
 		} else if (active) {
 			state = HALO_LED_STATE_ON;
 			LOG_DBG("LED: charging (%d%%), solid ON", bat_mgr_ctx.info.level);
-		} else if (bat_mgr_ctx.sample_valid && bat_mgr_ctx.info.level >= 97) {
+		} else if (bat_mgr_ctx.sample_valid && bat_mgr_ctx.info.level >= 97 &&
+			   !sample_expired(SAMPLE_MAX_AGE_MS)) {
 			state = HALO_LED_STATE_BREATHING;
 			LOG_DBG("LED: fully charged (%d%%), breathing", bat_mgr_ctx.info.level);
 		}
@@ -306,7 +319,10 @@ static int refresh_charge(void)
 
 	ret = present < 0 ? present : sensor_channel_get(bat_mgr_ctx.vbat_dev,
 				SENSOR_CHAN_GAUGE_STDBY_CURRENT, &value);
-	if (ret == 0 && !present && value.val1) {
+	/* An asserted DET with a zero status can mean either TS inhibit
+	 * or unplug during the read. Never commit a contradictory pair. */
+	if (ret == 0 && (present != value.val1) &&
+	    (!present || halo_battery_charger_present() != present)) {
 		ret = -EAGAIN;
 	}
 	bat_mgr_ctx.detect_valid = ret == 0;
@@ -316,6 +332,12 @@ static int refresh_charge(void)
 			bat_mgr_ctx.attached = present;
 			bat_mgr_ctx.info.is_charging = value.val1;
 			bat_mgr_ctx.sample_valid = false;
+			/* Re-sample once the contact has settled. A magnetic bounce
+			 * moves the deadline instead of launching another ADC burst. */
+			if (bat_mgr_ctx.info.voltage_mv && bat_mgr_ctx.update_interval_ms &&
+			    !atomic_get(&bat_mgr_ctx.suspended)) {
+				k_work_reschedule(&bat_mgr_ctx.update_work, K_MSEC(750));
+			}
 			atomic_set(&bat_mgr_ctx.stat_edge_ms, k_uptime_get_32());
 			k_work_reschedule(&bat_mgr_ctx.charge_work, K_NO_WAIT);
 		}
@@ -332,7 +354,7 @@ static void charge_work_fn(struct k_work *work)
 {
 	ARG_UNUSED(work);
 
-	if (!bat_mgr_ctx.initialized || bat_mgr_ctx.suspended) {
+	if (!atomic_get(&bat_mgr_ctx.initialized) || atomic_get(&bat_mgr_ctx.suspended)) {
 		return;
 	}
 	int charging = refresh_charge();
@@ -351,7 +373,9 @@ static void stat_edge(const struct device *port, struct gpio_callback *cb, uint3
 	ARG_UNUSED(cb);
 	ARG_UNUSED(pins);
 	atomic_set(&bat_mgr_ctx.stat_edge_ms, k_uptime_get_32());
-	k_work_reschedule(&bat_mgr_ctx.charge_work, K_NO_WAIT);
+	if (atomic_get(&bat_mgr_ctx.initialized) && !atomic_get(&bat_mgr_ctx.suspended)) {
+		k_work_reschedule(&bat_mgr_ctx.charge_work, K_NO_WAIT);
+	}
 }
 
 static int init_stat(void)
@@ -380,6 +404,10 @@ static int fetch_battery_data(void)
 	struct sensor_value voltage, soc;
 
 	k_mutex_lock(&sample_lock, K_FOREVER);
+	if (!atomic_get(&bat_mgr_ctx.initialized) || atomic_get(&bat_mgr_ctx.suspended)) {
+		k_mutex_unlock(&sample_lock);
+		return -EAGAIN;
+	}
 	int before = refresh_charge();
 	int ret = before < 0 ? before : sensor_sample_fetch(bat_mgr_ctx.vbat_dev);
 
@@ -403,9 +431,18 @@ static int fetch_battery_data(void)
 	}
 
 	uint8_t prev_level = bat_mgr_ctx.info.level;
+	bool was_stale = sample_expired(SAMPLE_MAX_AGE_MS);
 
 	bat_mgr_ctx.sample_valid = ret == 0;
 	if (!ret) {
+		if (was_stale) {
+			/* A long conversion outage must not anchor a recovered
+			 * reading to the old percentage for another minute. */
+			bat_mgr_ctx.ema_initialized = false;
+			bat_mgr_ctx.ema_init_counter = 0;
+			bat_mgr_ctx.converge_counter = 0;
+		}
+		bat_mgr_ctx.sampled_ms = k_uptime_get();
 		bat_mgr_ctx.info.voltage_mv = voltage.val1;
 		bat_mgr_ctx.info.level = apply_battery_filter(CLAMP(soc.val1, 0, 100));
 	}
@@ -418,8 +455,9 @@ static int fetch_battery_data(void)
 		return ret;
 	}
 
-	/* Notify callbacks on state changes */
-	if (level != prev_level) {
+	/* The first good result can legitimately be 0%, even though the
+	 * zero-initialized placeholder had the same numeric value. */
+	if (was_stale || level != prev_level) {
 		notify_callbacks(HALO_BATTERY_EVENT_LEVEL_CHANGED, level);
 
 		/* Check for low/critical battery */
@@ -440,9 +478,18 @@ static void battery_trigger_handler(const struct device *dev, const struct senso
 	ARG_UNUSED(dev);
 	ARG_UNUSED(trig);
 
-	if (bat_mgr_ctx.initialized && !bat_mgr_ctx.suspended) {
+	if (atomic_get(&bat_mgr_ctx.initialized) && !atomic_get(&bat_mgr_ctx.suspended)) {
 		k_work_reschedule(&bat_mgr_ctx.charge_work, K_NO_WAIT);
 	}
+}
+
+/* Gauge age is only inspected under the same lock as publication. */
+static bool gauge_due(int64_t age_ms)
+{
+	k_mutex_lock(&bat_mgr_ctx.lock, K_FOREVER);
+	bool due = !bat_mgr_ctx.sample_valid || sample_expired(age_ms);
+	k_mutex_unlock(&bat_mgr_ctx.lock);
+	return due;
 }
 
 /* Periodic battery update work handler */
@@ -450,15 +497,24 @@ static void battery_update_work_fn(struct k_work *work)
 {
 	ARG_UNUSED(work);
 
-	if (!bat_mgr_ctx.initialized || bat_mgr_ctx.suspended) {
+	if (!atomic_get(&bat_mgr_ctx.initialized) || atomic_get(&bat_mgr_ctx.suspended) ||
+	    !bat_mgr_ctx.update_interval_ms) {
 		return;
 	}
-	if (!bat_mgr_ctx.standby || refresh_charge() > 0) {
-		fetch_battery_data();
+	if (!atomic_get(&bat_mgr_ctx.standby) || refresh_charge() > 0 ||
+	    gauge_due(STANDBY_SAMPLE_MS) || bat_mgr_ctx.sample_retry) {
+		int ret = fetch_battery_data();
+
+		if (ret < 0 && !bat_mgr_ctx.sample_retry && bat_mgr_ctx.update_interval_ms) {
+			bat_mgr_ctx.sample_retry = true;
+			k_work_schedule(&bat_mgr_ctx.update_work, K_MSEC(350));
+			return;
+		}
+		bat_mgr_ctx.sample_retry = false;
 	}
 
 	/* Reschedule if still enabled */
-	if (!bat_mgr_ctx.suspended && bat_mgr_ctx.update_interval_ms > 0) {
+	if (!atomic_get(&bat_mgr_ctx.suspended) && bat_mgr_ctx.update_interval_ms > 0) {
 		k_work_schedule(&bat_mgr_ctx.update_work, K_MSEC(bat_mgr_ctx.update_interval_ms));
 	}
 }
@@ -470,22 +526,22 @@ static int battery_pm_callback(halo_pm_event_t event, halo_pm_sleep_mode_t mode,
 	ARG_UNUSED(mode);
 	ARG_UNUSED(user_data);
 
-	if (!bat_mgr_ctx.initialized) {
+	if (!atomic_get(&bat_mgr_ctx.initialized)) {
 		return 1; /* Skip - not initialized, no resume needed */
 	}
 
 	switch (event) {
 	case HALO_PM_EVENT_SUSPEND:
 		if (mode == HALO_PM_SLEEP_STANDBY) {
-			bat_mgr_ctx.standby = true;
+			atomic_set(&bat_mgr_ctx.standby, true);
 			refresh_charge();
 			return 0;
 		}
 		halo_battery_suspend();
 		return 0; /* Suspended - needs resume */
 	case HALO_PM_EVENT_RESUME:
-		bat_mgr_ctx.standby = false;
 		halo_battery_resume();
+		atomic_set(&bat_mgr_ctx.standby, false);
 		return 0;
 	default:
 		break;
@@ -511,7 +567,7 @@ int halo_battery_init(void)
 {
 	int ret;
 
-	if (bat_mgr_ctx.initialized) {
+	if (atomic_get(&bat_mgr_ctx.initialized)) {
 		return 0;
 	}
 
@@ -534,14 +590,16 @@ int halo_battery_init(void)
 	if (ret < 0) {
 		LOG_WRN("STAT unavailable: %d, indicating attachment only", ret);
 	}
-	bat_mgr_ctx.suspended = false;
-	bat_mgr_ctx.standby = false;
+	atomic_set(&bat_mgr_ctx.suspended, false);
+	atomic_set(&bat_mgr_ctx.standby, false);
 	bat_mgr_ctx.retried = false;
 	bat_mgr_ctx.sample_valid = false;
 	bat_mgr_ctx.attached = false;
 	bat_mgr_ctx.notified = false;
+	bat_mgr_ctx.info.voltage_mv = 0;
+	bat_mgr_ctx.sample_retry = false;
 	bat_mgr_ctx.info.is_charging = false;
-	bat_mgr_ctx.initialized = true;
+	atomic_set(&bat_mgr_ctx.initialized, true);
 
 	static const struct sensor_trigger trig = {
 		.type = SENSOR_TRIG_DELTA,
@@ -554,11 +612,13 @@ int halo_battery_init(void)
 	}
 
 	/* Paint the live state before waiting for the first ADC conversion. */
-	fetch_battery_data();
+	bat_mgr_ctx.sample_retry = fetch_battery_data() < 0;
 
 	/* Start periodic updates */
 	if (bat_mgr_ctx.update_interval_ms) {
-		k_work_schedule(&bat_mgr_ctx.update_work, K_MSEC(bat_mgr_ctx.update_interval_ms));
+		uint32_t delay = bat_mgr_ctx.sample_retry ? 350 : bat_mgr_ctx.update_interval_ms;
+
+		k_work_schedule(&bat_mgr_ctx.update_work, K_MSEC(delay));
 	}
 
 #ifdef CONFIG_HALO_PM_MANAGER
@@ -577,11 +637,11 @@ int halo_battery_init(void)
 
 int halo_battery_deinit(void)
 {
-	if (!bat_mgr_ctx.initialized) {
+	if (!atomic_get(&bat_mgr_ctx.initialized)) {
 		return 0;
 	}
 
-	bat_mgr_ctx.initialized = false;
+	atomic_set(&bat_mgr_ctx.initialized, false);
 	if (bat_mgr_ctx.stat_ready) {
 		gpio_pin_interrupt_configure_dt(&stat_pin, GPIO_INT_DISABLE);
 		gpio_remove_callback(stat_pin.port, &bat_mgr_ctx.stat_cb);
@@ -601,27 +661,35 @@ int halo_battery_deinit(void)
 	return 0;
 }
 
-int halo_battery_get_level(void)
+static int gauge_value(bool voltage)
 {
-	if (!bat_mgr_ctx.initialized) {
+	if (!atomic_get(&bat_mgr_ctx.initialized)) {
 		return -ENODEV;
 	}
 
-	return bat_mgr_ctx.info.level;
+	k_mutex_lock(&bat_mgr_ctx.lock, K_FOREVER);
+	int value = voltage ? bat_mgr_ctx.info.voltage_mv : bat_mgr_ctx.info.level;
+
+	if (sample_expired(SAMPLE_MAX_AGE_MS)) {
+		value = -EAGAIN;
+	}
+	k_mutex_unlock(&bat_mgr_ctx.lock);
+	return value;
+}
+
+int halo_battery_get_level(void)
+{
+	return gauge_value(false);
 }
 
 int halo_battery_get_voltage(void)
 {
-	if (!bat_mgr_ctx.initialized) {
-		return -ENODEV;
-	}
-
-	return bat_mgr_ctx.info.voltage_mv;
+	return gauge_value(true);
 }
 
 bool halo_battery_is_charging(void)
 {
-	if (!bat_mgr_ctx.initialized) {
+	if (!atomic_get(&bat_mgr_ctx.initialized)) {
 		return false;
 	}
 
@@ -636,11 +704,15 @@ bool halo_battery_is_charging(void)
 
 int halo_battery_get_info(struct halo_battery_info *info)
 {
-	if (!bat_mgr_ctx.initialized || !info) {
+	if (!atomic_get(&bat_mgr_ctx.initialized) || !info) {
 		return -EINVAL;
 	}
 
 	k_mutex_lock(&bat_mgr_ctx.lock, K_FOREVER);
+	if (sample_expired(SAMPLE_MAX_AGE_MS)) {
+		k_mutex_unlock(&bat_mgr_ctx.lock);
+		return -EAGAIN;
+	}
 	memcpy(info, &bat_mgr_ctx.info, sizeof(struct halo_battery_info));
 	k_mutex_unlock(&bat_mgr_ctx.lock);
 
@@ -684,8 +756,13 @@ int halo_battery_unregister_callback(struct battery_callback *cb)
 	k_mutex_lock(&callback_lock, K_FOREVER);
 
 	/* Remove from list */
-	if (!sys_dlist_is_empty(&bat_mgr_ctx.callbacks)) {
-		sys_dlist_remove(&cb->node);
+	sys_dnode_t *node;
+
+	SYS_DLIST_FOR_EACH_NODE(&bat_mgr_ctx.callbacks, node) {
+		if (node == &cb->node) {
+			sys_dlist_remove(node);
+			break;
+		}
 	}
 
 	k_mutex_unlock(&callback_lock);
@@ -695,12 +772,10 @@ int halo_battery_unregister_callback(struct battery_callback *cb)
 
 int halo_battery_set_update_interval(uint32_t interval_ms)
 {
-	k_work_cancel_delayable(&bat_mgr_ctx.update_work);
-
 	bat_mgr_ctx.update_interval_ms = interval_ms;
-
-	if (interval_ms > 0 && bat_mgr_ctx.initialized && !bat_mgr_ctx.suspended) {
-		k_work_schedule(&bat_mgr_ctx.update_work, K_MSEC(interval_ms));
+	if (interval_ms && atomic_get(&bat_mgr_ctx.initialized) &&
+	    !atomic_get(&bat_mgr_ctx.suspended)) {
+		k_work_reschedule(&bat_mgr_ctx.update_work, K_MSEC(interval_ms));
 	}
 
 	return 0;
@@ -708,7 +783,7 @@ int halo_battery_set_update_interval(uint32_t interval_ms)
 
 int halo_battery_update_now(void)
 {
-	if (!bat_mgr_ctx.initialized) {
+	if (!atomic_get(&bat_mgr_ctx.initialized)) {
 		return -ENODEV;
 	}
 
@@ -717,25 +792,32 @@ int halo_battery_update_now(void)
 
 int halo_battery_suspend(void)
 {
-	if (!bat_mgr_ctx.initialized) {
+	if (!atomic_get(&bat_mgr_ctx.initialized)) {
 		return -ENODEV;
 	}
-	bat_mgr_ctx.suspended = true;
-	k_work_cancel_delayable(&bat_mgr_ctx.charge_work);
-	k_work_cancel_delayable(&bat_mgr_ctx.update_work);
+	atomic_set(&bat_mgr_ctx.suspended, true);
+	/* Canceling a running item blocks resubmission until the handler
+	 * exits. On a fast resume this can lose both future polls and STAT
+	 * qualification. Leave existing timers to observe the suspended flag. */
 	return 0;
 }
 
 int halo_battery_resume(void)
 {
-	if (!bat_mgr_ctx.initialized) {
+	if (!atomic_get(&bat_mgr_ctx.initialized)) {
 		return -ENODEV;
 	}
-	bat_mgr_ctx.suspended = false;
+	atomic_set(&bat_mgr_ctx.suspended, false);
 	refresh_charge();
 	k_work_reschedule(&bat_mgr_ctx.charge_work, K_NO_WAIT);
 	if (bat_mgr_ctx.update_interval_ms > 0) {
-		k_work_schedule(&bat_mgr_ctx.update_work, K_MSEC(bat_mgr_ctx.update_interval_ms));
+		uint32_t delay = bat_mgr_ctx.update_interval_ms;
+
+		if (!atomic_get(&bat_mgr_ctx.standby) && gauge_due(delay)) {
+			k_work_reschedule(&bat_mgr_ctx.update_work, K_NO_WAIT);
+		} else {
+			k_work_schedule(&bat_mgr_ctx.update_work, K_MSEC(delay));
+		}
 	}
 	return 0;
 }
