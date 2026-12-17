@@ -56,12 +56,7 @@ static int apply_state(halo_led_state_t state)
 	case HALO_LED_STATE_ON:
 		return led_on(dev, 0);
 	case HALO_LED_STATE_DIM:
-		/* Stop any animation before selecting a constant duty cycle. */
-		{
-			int ret = led_off(dev, 0);
-
-			return ret < 0 ? ret : led_set_brightness(dev, 0, 25);
-		}
+		return led_set_brightness(dev, 0, 25);
 	case HALO_LED_STATE_PAIRING:
 	case HALO_LED_STATE_BLINK_SLOW:
 		return led_blink(dev, 0, BLINK_SLOW_ON_MS, BLINK_SLOW_OFF_MS);

@@ -119,7 +119,12 @@ static int led_pwm_blink(const struct device *dev, uint32_t led,
         breathing_mode = true;
         breathing_idx = 0;
         breathing_up = true;
-        led_pwm_set_permille(dev, 0, breathing_permille[0]);
+        int ret = led_pwm_set_permille(dev, 0, breathing_permille[0]);
+        if (ret < 0) {
+            breathing_mode = false;
+            k_timer_stop(&blink_timer);
+            return ret;
+        }
 		/* Start periodic timer for breathing cadence */
 		k_timer_start(&blink_timer, K_MSEC(BREATHING_STEP_MS), K_MSEC(BREATHING_STEP_MS));
         return 0;
@@ -131,7 +136,11 @@ static int led_pwm_blink(const struct device *dev, uint32_t led,
     delay_off = delay_off_val;
     
     blink_value = 1;
-    led_pwm_set_brightness(dev, 0, 0); 
+    int ret = led_pwm_set_brightness(dev, 0, 0);
+    if (ret < 0) {
+        k_timer_stop(&blink_timer);
+        return ret;
+    }
     k_timer_start(&blink_timer, K_MSEC(delay_on), K_NO_WAIT);
     
     return 0; 
@@ -200,7 +209,9 @@ static int led_pwm_set_permille(const struct device *dev, uint32_t led, uint16_t
 			(uint32_t) ((uint64_t) dt_led->period * (1000 - permille) / 1000));
 }
 
-static int led_pwm_on(const struct device *dev, uint32_t led)
+/* External steady brightness requests cancel any outstanding animation.
+ * Timer callbacks use the internal setter and must not cancel themselves. */
+static int led_pwm_static(const struct device *dev, uint32_t led, uint8_t value)
 {
 #ifdef USE_TIMER
 	k_timer_stop(&blink_timer);
@@ -209,19 +220,17 @@ static int led_pwm_on(const struct device *dev, uint32_t led)
 	delay_off = 0;
 	blink_value = 0;
 #endif
-	return led_pwm_set_brightness(dev, led, 100);
+	return led_pwm_set_brightness(dev, led, value);
+}
+
+static int led_pwm_on(const struct device *dev, uint32_t led)
+{
+	return led_pwm_static(dev, led, 100);
 }
 
 static int led_pwm_off(const struct device *dev, uint32_t led)
 {
-#ifdef USE_TIMER
-	k_timer_stop(&blink_timer);
-	breathing_mode = false;
-	delay_on = 0;
-	delay_off = 0;
-	blink_value = 0;
-#endif
-	return led_pwm_set_brightness(dev, led, 0);
+	return led_pwm_static(dev, led, 0);
 }
 
 static int led_pwm_init(const struct device *dev)
@@ -276,7 +285,7 @@ static const struct led_driver_api led_pwm_api = {
 	.on		= led_pwm_on,
 	.off		= led_pwm_off,
 	.blink		= led_pwm_blink,
-	.set_brightness	= led_pwm_set_brightness,
+	.set_brightness	= led_pwm_static,
 };
 
 #define LED_PWM_DEVICE(id)					\
