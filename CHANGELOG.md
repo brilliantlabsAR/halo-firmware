@@ -11,6 +11,25 @@ release pages and tags are not publicly reachable.
 
 ## [Unreleased]
 
+### Fixed
+
+- The charging light stays on while Halo charges in standby. Every standby
+  used to switch the light off and restore an old saved state on wake, so
+  with an app that keeps Halo in standby on the charger the light looked
+  dead. The light is now worked out from the live charger state on suspend,
+  on charger edges and on resume: dim when a charger is attached, bright
+  once the charger reports charging, breathing when nearly full. Light
+  sleep, deep sleep and a powered-off Halo stay dark.
+- `frame.ship_mode()` and the 15 s hold check the charger input twice before
+  cutting power, and `frame.ship_mode()` reports a refusal (`false` and a
+  reason) instead of success while a charger is attached. After the cut-off
+  request the ship pin is released again if power stays up.
+- A battery reading whose ADC conversion never completes no longer blocks
+  startup or the battery service. The read gives up after 100 ms and the
+  next one starts clean.
+- A charger plug or unplug during a battery reading is no longer missed, and
+  a failed reading no longer leaves the charger interrupt switched off.
+
 ## [0.8.35] - 2026-12-13
 
 ### Added

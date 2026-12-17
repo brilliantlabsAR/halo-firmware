@@ -32,10 +32,10 @@ int halo_ble_battery_init(bool reset);
 int halo_ble_battery_deinit(void);
 
 /**
- * @brief Manually send battery level notification
+ * @brief Queue the latest battery level for asynchronous notification
  * 
  * Normally notifications are sent automatically when battery level changes.
- * This function allows manual notification trigger.
+ * Pending values coalesce. A successful return does not guarantee radio delivery.
  * 
  * @param level Battery level (0-100%)
  * @return 0 on success, negative error code on failure

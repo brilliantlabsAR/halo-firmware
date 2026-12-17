@@ -13,6 +13,7 @@
 #include <zephyr/pm/device.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/util.h>
+#include <zephyr/sys/atomic.h>
 #include <math.h>
 #include <string.h>
 
@@ -81,10 +82,11 @@ struct alif_vbat_config {
 /* Data structure for the VBAT driver */
 struct alif_vbat_data {
 	bool power_enabled;
+	bool adc_ready;
 	int32_t raw_voltage;
 	int32_t actual_voltage;
 	uint8_t current_soc;
-	bool is_charging;
+	atomic_t charge_disabled;
 #ifdef CONFIG_ALIF_VBAT_TRIGGER
 	const struct device *dev;
 	struct gpio_callback gpio_cb;
@@ -100,11 +102,21 @@ struct alif_vbat_data {
 #endif
 };
 
-#ifdef CONFIG_ALIF_VBAT_TRIGGER
-/* Forward declaration of interrupt setup function */
-static inline void setup_int(const struct device *dev, bool enable);
+/* The board declares CHG_DET active low, but a high physical level
+ * means attached. Preserve the production inversion, including errors. */
+static int read_charge_status(const struct device *dev)
+{
+	const struct alif_vbat_config *cfg = dev->config;
+	struct alif_vbat_data *data = dev->data;
 
-#endif
+	if (!cfg->state_gpio.port || !gpio_is_ready_dt(&cfg->state_gpio)) {
+		return -ENODEV;
+	}
+
+	int value = gpio_pin_get_dt(&cfg->state_gpio);
+
+	return value < 0 ? value : (!value && !atomic_get(&data->charge_disabled));
+}
 
 /* ADC callback function for handling comparator thresholds */
 static enum adc_action adc_call_back(const struct device *dev, const struct adc_sequence *sequence,
@@ -200,21 +212,6 @@ static int charge_control(const struct device *dev, bool enable)
 			return ret;
 		}
 		LOG_INF("Charging enabled (GPIO configured as input)");
-
-#ifdef CONFIG_ALIF_VBAT_TRIGGER
-		/* Update charging state and trigger callback if registered */
-		struct alif_vbat_data *data = dev->data;
-		bool was_charging = data->is_charging;
-		data->is_charging = !gpio_pin_get_dt(&cfg->state_gpio); /* Read actual charging state */
-
-		/* Trigger callback if charging state changed */
-		if (!was_charging && data->is_charging && data->charge_state_handler && data->charge_state_trigger) {
-			data->charge_state_handler(dev, data->charge_state_trigger);
-		}
-
-		/* Re-enable interrupt when charging is enabled */
-		setup_int(dev, true);
-#endif
 	} else {
 		/* Disable charging: configure GPIO as output low */
 		ret = gpio_pin_configure_dt(&cfg->charge_control_gpio, GPIO_OUTPUT_LOW);
@@ -223,23 +220,18 @@ static int charge_control(const struct device *dev, bool enable)
 			return ret;
 		}
 		LOG_INF("Charging disabled (GPIO configured as output low)");
-
-#ifdef CONFIG_ALIF_VBAT_TRIGGER
-		/* Disable interrupt when charging is disabled */
-		setup_int(dev, false);
-
-		/* Update charging state and trigger callback if registered */
-		struct alif_vbat_data *data = dev->data;
-		bool was_charging = data->is_charging;
-		data->is_charging = false;
-
-		/* Trigger callback if charging state changed from true to false */
-		if (was_charging && data->charge_state_handler && data->charge_state_trigger) {
-			data->charge_state_handler(dev, data->charge_state_trigger);
-		}
-#endif
 	}
 
+	struct alif_vbat_data *data = dev->data;
+	bool changed = atomic_set(&data->charge_disabled, !enable) != !enable;
+
+#ifdef CONFIG_ALIF_VBAT_TRIGGER
+	if (changed && data->charge_state_handler && data->charge_state_trigger) {
+		data->charge_state_handler(dev, data->charge_state_trigger);
+	}
+#else
+	ARG_UNUSED(changed);
+#endif
 	return 0;
 }
 
@@ -347,13 +339,55 @@ static int32_t charge_offset_mv(uint8_t soc)
 	return charge_offset[n - 1].offset_mv;
 }
 
+/* ADC availability must not gate attachment, manual inhibit or ship
+ * safety. Retry channel setup on the next measurement after a failure. */
+static int prepare_adc(const struct device *dev)
+{
+	const struct alif_vbat_config *cfg = dev->config;
+	struct alif_vbat_data *data = dev->data;
+	int ret;
+
+	if (data->adc_ready) {
+		return 0;
+	}
+	const struct adc_channel_cfg channel_cfg = {
+		.differential = 0,
+		.channel_id = cfg->channel,
+	};
+
+	/* Check if ADC is ready */
+	if (!device_is_ready(cfg->adc)) {
+		LOG_ERR("ADC not ready");
+		return -ENODEV;
+	}
+
+	/* Setup ADC channel */
+	ret = adc_channel_setup(cfg->adc, &channel_cfg);
+	if (ret < 0) {
+		LOG_ERR("ADC channel setup failed: %d", ret);
+		return ret;
+	}
+
+	data->adc_ready = true;
+	return 0;
+}
+
 /* Fetch sensor data (voltage, SoC, and charging state) */
 static int vbat_sample_fetch(const struct device *dev, enum sensor_channel chan)
 {
 	const struct alif_vbat_config *cfg = dev->config;
 	struct alif_vbat_data *data = dev->data;
 	int ret;
+	int charging = read_charge_status(dev);
 
+	if (charging < 0) {
+		return charging;
+	}
+
+	ret = prepare_adc(dev);
+	if (ret < 0) {
+		return ret;
+	}
 	ret = power_control(dev, true);
 	if (ret != 0) {
 		LOG_ERR("Failed to enable power: %d", ret);
@@ -382,6 +416,14 @@ static int vbat_sample_fetch(const struct device *dev, enum sensor_channel chan)
 		goto error;
 	}
 
+	/* Do not publish a sample across an attach/detach transition. */
+	int after = read_charge_status(dev);
+
+	if (after != charging || m_samplings_done != VBAT_ADC_SAMPLES) {
+		ret = after < 0 ? after : -EAGAIN;
+		goto error;
+	}
+
 	/* Average the burst, then convert raw ADC counts to voltage */
 	int32_t adc_mv = (int32_t)((uint64_t)sample_accum * 1800 /
 				   (4095u * VBAT_ADC_SAMPLES));
@@ -391,7 +433,7 @@ static int vbat_sample_fetch(const struct device *dev, enum sensor_channel chan)
 
 	int32_t soc_voltage = data->actual_voltage;
 
-	if (data->is_charging) {
+	if (charging) {
 		/* Take a first-pass SoC from the elevated charging voltage, subtract the
 		 * charging offset at that SoC, then re-evaluate so the reported SoC matches
 		 * the resting value the user sees on unplug. */
@@ -403,7 +445,12 @@ static int vbat_sample_fetch(const struct device *dev, enum sensor_channel chan)
 	data->current_soc = voltage_to_soc(soc_voltage);
 
 error:
-	power_control(dev, false);
+	if (power_control(dev, false) < 0) {
+		LOG_WRN("VBAT divider release failed, retrying");
+		if (power_control(dev, false) < 0 && ret == 0) {
+			ret = -EIO;
+		}
+	}
 	return ret;
 }
 
@@ -427,7 +474,10 @@ static int vbat_channel_get(const struct device *dev, enum sensor_channel chan,
 		val->val2 = 0;
 		break;
 	case SENSOR_CHAN_GAUGE_STDBY_CURRENT:
-		val->val1 = data->is_charging ? 1 : 0; /* 1 for charging, 0 for discharging */
+		val->val1 = read_charge_status(dev);
+		if (val->val1 < 0) {
+			return val->val1;
+		}
 		val->val2 = 0;
 		break;
 	default:
@@ -438,16 +488,6 @@ static int vbat_channel_get(const struct device *dev, enum sensor_channel chan,
 
 #ifdef CONFIG_ALIF_VBAT_TRIGGER
 
-/* Enable or disable GPIO interrupt for charging state */
-static inline void setup_int(const struct device *dev, bool enable)
-{
-	const struct alif_vbat_config *cfg = dev->config;
-	if (cfg->state_gpio.port && gpio_is_ready_dt(&cfg->state_gpio)) {
-		gpio_pin_interrupt_configure_dt(&cfg->state_gpio,
-						(enable ? GPIO_INT_EDGE_BOTH : GPIO_INT_DISABLE));
-	}
-}
-
 /* GPIO callback function for charging state changes */
 static void vbat_gpio_callback(const struct device *dev, struct gpio_callback *cb, uint32_t pins)
 {
@@ -455,12 +495,16 @@ static void vbat_gpio_callback(const struct device *dev, struct gpio_callback *c
 
 	ARG_UNUSED(pins);
 
-	setup_int(data->dev, false);
+	/* Keep both edges armed. A queued worker reads the current level. */
 
 #if defined(CONFIG_ALIF_VBAT_TRIGGER_OWN_THREAD)
 	k_sem_give(&data->gpio_sem);
 #elif defined(CONFIG_ALIF_VBAT_TRIGGER_GLOBAL_THREAD)
-	k_work_submit(&data->work);
+	int ret = k_work_submit(&data->work);
+
+	if (ret < 0) {
+		LOG_ERR("Charger work submit failed: %d", ret);
+	}
 #endif
 }
 
@@ -468,26 +512,20 @@ static void vbat_gpio_callback(const struct device *dev, struct gpio_callback *c
 static void vbat_thread_cb(const struct device *dev)
 {
 	struct alif_vbat_data *data = dev->data;
-	const struct alif_vbat_config *cfg = dev->config;
-	int err;
+	const struct sensor_trigger *trig = data->charge_state_trigger;
 
-	data->is_charging = !gpio_pin_get_dt(&cfg->state_gpio);
-
-	/* Fetch the latest sensor data */
-	err = vbat_sample_fetch(dev, SENSOR_CHAN_ALL);
-	if (err < 0) {
-		LOG_ERR("Sample fetch failed: %d", err);
+	if (!data->charge_state_handler || !trig) {
 		return;
 	}
+	if (trig->chan != SENSOR_CHAN_GAUGE_STDBY_CURRENT) {
+		int err = vbat_sample_fetch(dev, SENSOR_CHAN_ALL);
 
-	/* Trigger the handler if set */
-	if (data->charge_state_handler && data->charge_state_trigger) {
-
-		data->charge_state_handler(dev, data->charge_state_trigger);
+		if (err < 0) {
+			LOG_ERR("Sample fetch failed: %d", err);
+			return;
+		}
 	}
-
-	/* Re-enable interrupt */
-	setup_int(dev, true);
+	data->charge_state_handler(dev, trig);
 }
 
 #ifdef CONFIG_ALIF_VBAT_TRIGGER_OWN_THREAD
@@ -535,17 +573,14 @@ int vbat_trigger_set(const struct device *dev, const struct sensor_trigger *trig
 		return -EINVAL;
 	}
 
-	/* Disable interrupt before configuring */
-	setup_int(dev, false);
-
 	/* Store trigger and handler */
 	data->charge_state_trigger = trig;
 	data->charge_state_handler = handler;
 
-	/* Re-enable interrupt */
-	setup_int(dev, true);
-
-	return 0;
+	if (!data->dev) {
+		return -ENODEV;
+	}
+	return gpio_pin_interrupt_configure_dt(&cfg->state_gpio, GPIO_INT_EDGE_BOTH);
 }
 
 /* Initialize interrupt handling for charging state */
@@ -589,9 +624,6 @@ int vbat_init_interrupt(const struct device *dev)
 	k_work_init(&data->work, vbat_work_cb);
 #endif
 
-	/* Enable interrupt */
-	setup_int(dev, true);
-
 	return 0;
 }
 
@@ -601,13 +633,7 @@ int vbat_init_interrupt(const struct device *dev)
 static int vbat_init(const struct device *dev)
 {
 	const struct alif_vbat_config *cfg = dev->config;
-	struct alif_vbat_data *data = dev->data;
 	int ret;
-
-	const struct adc_channel_cfg channel_cfg = {
-		.differential = 0,
-		.channel_id = cfg->channel,
-	};
 
 	/* Configure enable GPIO if available */
 	if (gpio_is_ready_dt(&cfg->enable_gpio)) {
@@ -634,19 +660,6 @@ static int vbat_init(const struct device *dev)
 		return -ENODEV;
 	}
 
-	/* Check if ADC is ready */
-	if (!device_is_ready(cfg->adc)) {
-		LOG_ERR("ADC not ready");
-		return -ENODEV;
-	}
-
-	/* Setup ADC channel */
-	ret = adc_channel_setup(cfg->adc, &channel_cfg);
-	if (ret < 0) {
-		LOG_ERR("ADC channel setup failed: %d", ret);
-		return ret;
-	}
-
 	/* Configure state GPIO for input */
 	if (gpio_is_ready_dt(&cfg->state_gpio)) {
 		ret = gpio_pin_configure_dt(&cfg->state_gpio, GPIO_INPUT);
@@ -656,15 +669,13 @@ static int vbat_init(const struct device *dev)
 		}
 	}
 
-	data->is_charging = !gpio_pin_get_dt(&cfg->state_gpio);
-
 #ifdef CONFIG_ALIF_VBAT_TRIGGER
 	/* Initialize interrupt handling if enabled */
 	if (cfg->state_gpio.port) {
 		ret = vbat_init_interrupt(dev);
 		if (ret < 0) {
 			LOG_ERR("Failed to initialize interrupts: %d", ret);
-			return ret;
+			/* The input was configured above. Retain polling fallback. */
 		}
 	}
 #endif

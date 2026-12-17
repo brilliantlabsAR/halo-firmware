@@ -37,7 +37,7 @@ LED:  ████  (Solid ON - Booting up)
          │
          ▼
 Step 3: Ready
-LED:  ████  (Solid ON - Charging, ready to pair)
+LED:  ████  (Dim at first, then bright during reported charging)
 ```
 
 **Note:** The first charge may take a few seconds to initialize. If the LED doesn't turn on immediately, wait 5-10 seconds.
@@ -242,8 +242,9 @@ power-off blip at 2s and keep holding until you hear it at 5s.
 
 | State | LED Pattern | Description |
 |-------|-------------|-------------|
-| Charging | `████` (Constant ON) | Device is charging |
-| Fully charged | `▁▃▆█▆▃▁▃▆█` (Breathing, 3s) | On the charger and at 97% or more; never fully off |
+| Charger detected | Steady dim | Checking, inactive, inhibited or uncertain. Check the connection and battery trend if this persists. |
+| Charging | `████` (Steady bright) | The controller has indicated active charging continuously for at least 1.2 seconds. |
+| Near full | Breathing while awake, steady dim in standby | Attached, stable inactive status and a valid reading at 97% or more. This does not prove termination. |
 | Booting | `████` (Constant ON) | Device is starting up (2-3s) |
 | Recovery Mode | `████____████____` | 1s blink - Factory reset mode |
 | Pairing Mode | `██__██__██__` | 0.5s blink - Pairing mode |

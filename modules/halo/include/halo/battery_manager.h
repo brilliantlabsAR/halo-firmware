@@ -116,6 +116,9 @@ int halo_battery_get_voltage(void);
  */
 bool halo_battery_is_charging(void);
 
+/** Live charger detect, independent of charge enable. 1/0 or negative errno. */
+int halo_battery_charger_present(void);
+
 /**
  * @brief Get complete battery information
  * 

@@ -76,9 +76,7 @@ struct ble_battery_ctx {
 	uint16_t level_ccc_cfg;  /* Battery Level CCC */
 	uint16_t state_ccc_cfg;  /* Battery State CCC */
 	uint8_t battery_level;   /* Current battery level (0-100%) */
-	uint8_t battery_state;   /* Battery Power State (BT SIG format) */
 	uint8_t conidx;          /* Connection index */
-	struct k_sem notify_sem; /* Semaphore for notification flow control */
 	struct k_mutex lock;
 } bas_ctx __attribute__((noinit));
 
@@ -137,7 +135,37 @@ static const gatt_att_desc_t bas_att_db[BAS_IDX_NB] = {
 };
 
 /* Forward declarations */
-static void notify_battery_state(uint8_t state);
+static void flush_notifications(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(notify_work, flush_notifications);
+static atomic_t pending;
+static uint16_t ticket, in_flight;
+static uint32_t sent_ms;
+static uint8_t attempts;
+
+#define LEVEL_PENDING BIT(0)
+#define STATE_PENDING BIT(1)
+#define NOTIFY_TIMEOUT_MS 1000
+
+static void request_notification(int flags)
+{
+	atomic_or(&pending, flags);
+	k_work_reschedule(&notify_work, K_NO_WAIT);
+}
+
+/* Never promote a startup placeholder or an expired sample to a level. */
+static uint8_t power_state(int level)
+{
+	if (level == -ENODEV) {
+		return BPS_PRESENCE_UNKNOWN | BPS_CHARGING_UNKNOWN |
+		       BPS_DISCHARGING_UNKNOWN | BPS_LEVEL_UNKNOWN;
+	}
+	uint8_t state = halo_battery_is_charging() ?
+		BPS_DISCHARGING_NOT_DISCHARGING | BPS_CHARGING_CHARGING :
+		BPS_DISCHARGING_DISCHARGING | BPS_CHARGING_NOT_CHARGING;
+
+	return state | BPS_PRESENCE_PRESENT | (level < 0 ? BPS_LEVEL_UNKNOWN : BPS_LEVEL_GOOD);
+}
+
 static void battery_event_handler(enum halo_battery_event event, uint8_t level, void *user_data);
 static int ble_battery_on_connected(uint8_t conidx);
 static int ble_battery_on_disconnected(uint8_t conidx);
@@ -155,15 +183,24 @@ static void on_att_read_get(uint8_t conidx, uint8_t user_lid, uint16_t token, ui
 	uint8_t att_idx = hdl - bas_ctx.start_hdl;
 
 	switch (att_idx) {
-	case BAS_IDX_BATTERY_LEVEL_VAL:
+	case BAS_IDX_BATTERY_LEVEL_VAL: {
+		/* Keep the same GATT handles if VBAT did not start. Do not
+		 * report the startup placeholder as a measurement. */
+		int level = halo_battery_get_level();
+
+		if (level < 0) {
+			status = ATT_ERR_UNLIKELY_ERR;
+			break;
+		}
 		/* Read current battery level */
 		att_val_len = 1;
 		status = co_buf_alloc(&p_buf, GATT_BUFFER_HEADER_LEN, att_val_len,
 				      GATT_BUFFER_TAIL_LEN);
 		if (status == CO_BUF_ERR_NO_ERROR && p_buf != NULL) {
-			*co_buf_data(p_buf) = bas_ctx.battery_level;
+			*co_buf_data(p_buf) = (uint8_t)level;
 		}
 		break;
+	}
 
 	case BAS_IDX_BATTERY_LEVEL_CCC:
 		/* Read Battery Level CCC descriptor */
@@ -181,7 +218,7 @@ static void on_att_read_get(uint8_t conidx, uint8_t user_lid, uint16_t token, ui
 		status = co_buf_alloc(&p_buf, GATT_BUFFER_HEADER_LEN, att_val_len,
 				      GATT_BUFFER_TAIL_LEN);
 		if (status == CO_BUF_ERR_NO_ERROR && p_buf != NULL) {
-			*co_buf_data(p_buf) = bas_ctx.battery_state;
+			*co_buf_data(p_buf) = power_state(halo_battery_get_level());
 		}
 		break;
 
@@ -261,11 +298,15 @@ static void on_att_val_set(uint8_t conidx, uint8_t user_lid, uint16_t token, uin
 		if (att_idx == BAS_IDX_BATTERY_LEVEL_CCC &&
 		    bas_ctx.level_ccc_cfg == GATT_CCC_START_NTF) {
 			/* Send initial battery level notification */
-			halo_ble_battery_notify(bas_ctx.battery_level);
+			int level = halo_battery_get_level();
+
+			if (level >= 0) {
+				halo_ble_battery_notify(level);
+			}
 		} else if (att_idx == BAS_IDX_BATTERY_STATE_CCC &&
 			   bas_ctx.state_ccc_cfg == GATT_CCC_START_NTF) {
 			/* Send initial battery state notification */
-			notify_battery_state(bas_ctx.battery_state);
+			request_notification(STATE_PENDING);
 		}
 	}
 }
@@ -277,8 +318,14 @@ static void on_event_sent(uint8_t conidx, uint8_t user_lid, uint16_t metainfo, u
 		LOG_WRN("Battery notification failed: 0x%04X", status);
 	}
 
-	/* Release semaphore for flow control */
-	k_sem_give(&bas_ctx.notify_sem);
+	/* A late completion after reconnect must not release a newer send. */
+	if (conidx == bas_ctx.conidx && user_lid == bas_ctx.user_lid &&
+	    metainfo && metainfo == in_flight) {
+		in_flight = 0;
+		if (atomic_get(&pending)) {
+			k_work_reschedule(&notify_work, K_NO_WAIT);
+		}
+	}
 }
 
 /* GATT service callbacks */
@@ -290,99 +337,108 @@ static const gatt_srv_cb_t gatt_cbs = {
 	.cb_event_sent = on_event_sent,
 };
 
-/* Send battery level notification */
+/* One outstanding frame, one pending value per characteristic. Alif
+ * runs the GATT callbacks with its own mutex held. Never wait for that
+ * mutex or a notification credit on the system workqueue. */
+static void flush_notifications(struct k_work *work)
+{
+	ARG_UNUSED(work);
+	if (!atomic_get(&pending)) {
+		return;
+	}
+	if (alif_ble_mutex_lock(K_NO_WAIT) != 0) {
+		goto retry;
+	}
+	if (bas_ctx.initialized != BPS_INIT_MAGIC || bas_ctx.conidx == GAP_INVALID_CONIDX) {
+		atomic_clear(&pending);
+		goto done;
+	}
+
+	uint32_t age = k_uptime_get_32() - sent_ms;
+
+	if (in_flight && age < NOTIFY_TIMEOUT_MS) {
+		k_work_schedule(&notify_work, K_MSEC(NOTIFY_TIMEOUT_MS - age));
+		goto done;
+	}
+	in_flight = 0;
+	int flags = atomic_get(&pending);
+	bool level = (flags & LEVEL_PENDING) != 0;
+	int bit = level ? LEVEL_PENDING : STATE_PENDING;
+
+	if (!(atomic_and(&pending, ~bit) & bit)) {
+		goto done;
+	}
+
+	int current = halo_battery_get_level();
+	uint16_t ccc = level ? bas_ctx.level_ccc_cfg : bas_ctx.state_ccc_cfg;
+
+	if (ccc != GATT_CCC_START_NTF || (level && current < 0)) {
+		goto next;
+	}
+
+	co_buf_t *buf = NULL;
+	uint16_t ret = co_buf_alloc(&buf, GATT_BUFFER_HEADER_LEN, 1, GATT_BUFFER_TAIL_LEN);
+
+	if (ret != CO_BUF_ERR_NO_ERROR || !buf) {
+		if (level) {
+			LOG_ERR("Buffer allocation failed: %u", ret);
+		} else {
+			LOG_ERR("Failed to allocate buffer for state notification");
+		}
+	} else {
+		*co_buf_data(buf) = level ? bas_ctx.battery_level : power_state(current);
+		if (!++ticket) {
+			++ticket;
+		}
+		in_flight = ticket;
+		sent_ms = k_uptime_get_32();
+		ret = gatt_srv_event_send(bas_ctx.conidx, bas_ctx.user_lid, ticket, GATT_NOTIFY,
+					 bas_ctx.start_hdl + (level ? BAS_IDX_BATTERY_LEVEL_VAL :
+								 BAS_IDX_BATTERY_STATE_VAL), buf);
+		co_buf_release(buf);
+		if (ret == GAP_ERR_NO_ERROR) {
+			goto next;
+		}
+		in_flight = 0;
+		if (level) {
+			LOG_ERR("Failed to send level notification: 0x%04X", ret);
+		} else {
+			LOG_ERR("Failed to send state notification: 0x%04X", ret);
+		}
+	}
+	atomic_or(&pending, bit);
+	alif_ble_mutex_unlock();
+retry:
+	if (++attempts <= 3) {
+		k_work_schedule(&notify_work, K_MSEC(40 * attempts));
+	} else {
+		/* A later event can retry the latest value. */
+		attempts = 0;
+	}
+	return;
+
+next:
+	if (atomic_get(&pending)) {
+		k_work_schedule(&notify_work, in_flight ? K_MSEC(NOTIFY_TIMEOUT_MS) : K_NO_WAIT);
+	}
+done:
+	attempts = 0;
+	alif_ble_mutex_unlock();
+}
+
 int halo_ble_battery_notify(uint8_t level)
 {
-	/* Update cached level */
-	bas_ctx.battery_level = level;
-
 	if (bas_ctx.initialized != BPS_INIT_MAGIC) {
 		return -ENODEV;
 	}
-
 	if (bas_ctx.conidx == GAP_INVALID_CONIDX) {
 		return -ENOTCONN;
 	}
-
-	if (bas_ctx.level_ccc_cfg != GATT_CCC_START_NTF) {
-		return 0;
+	if (bas_ctx.level_ccc_cfg == GATT_CCC_START_NTF) {
+		bas_ctx.battery_level = MIN(level, 100);
+		request_notification(LEVEL_PENDING);
 	}
-
-	/* Clamp level to 0-100 */
-	if (level > 100) {
-		level = 100;
-	}
-
-	/* Wait for previous notification to complete */
-	if (k_sem_take(&bas_ctx.notify_sem, K_MSEC(1000)) != 0) {
-		return -ETIMEDOUT;
-	}
-
-	/* The co_buf pool belongs to the host stack, so allocate and release
-	 * under its lock too, not just the send.
-	 */
-	alif_ble_mutex_lock(K_FOREVER);
-
-	co_buf_t *p_buf;
-	uint16_t status = co_buf_alloc(&p_buf, GATT_BUFFER_HEADER_LEN, 1, GATT_BUFFER_TAIL_LEN);
-	if (status != CO_BUF_ERR_NO_ERROR) {
-		alif_ble_mutex_unlock();
-		LOG_ERR("Buffer allocation failed: %u", status);
-		k_sem_give(&bas_ctx.notify_sem);
-		return -ENOMEM;
-	}
-
-	/* Fill buffer with battery level */
-	*co_buf_data(p_buf) = level;
-
-	/* Send notification */
-	status = gatt_srv_event_send(bas_ctx.conidx, bas_ctx.user_lid, 0, GATT_NOTIFY,
-				     bas_ctx.start_hdl + BAS_IDX_BATTERY_LEVEL_VAL, p_buf);
-	co_buf_release(p_buf);
-
-	alif_ble_mutex_unlock();
-
-	if (status != GAP_ERR_NO_ERROR) {
-		LOG_ERR("Failed to send level notification: 0x%04X", status);
-		k_sem_give(&bas_ctx.notify_sem);
-		return -EIO;
-	}
-
 	return 0;
-}
-
-/* Send battery state notification */
-static void notify_battery_state(uint8_t state)
-{
-	if (bas_ctx.initialized != BPS_INIT_MAGIC || bas_ctx.conidx == GAP_INVALID_CONIDX) {
-		return;
-	}
-
-	if (bas_ctx.state_ccc_cfg != GATT_CCC_START_NTF) {
-		return;
-	}
-
-	alif_ble_mutex_lock(K_FOREVER);
-
-	co_buf_t *p_buf;
-	uint16_t ret = co_buf_alloc(&p_buf, GATT_BUFFER_HEADER_LEN, 1, GATT_BUFFER_TAIL_LEN);
-	if (ret != CO_BUF_ERR_NO_ERROR) {
-		alif_ble_mutex_unlock();
-		LOG_ERR("Failed to allocate buffer for state notification");
-		return;
-	}
-
-	*co_buf_data(p_buf) = state;
-
-	ret = gatt_srv_event_send(bas_ctx.conidx, bas_ctx.user_lid, 0, GATT_NOTIFY,
-				  bas_ctx.start_hdl + BAS_IDX_BATTERY_STATE_VAL, p_buf);
-	co_buf_release(p_buf);
-
-	alif_ble_mutex_unlock();
-
-	if (ret != GAP_ERR_NO_ERROR) {
-		LOG_ERR("Failed to send state notification: 0x%04X", ret);
-	}
 }
 
 /* Battery manager event handler */
@@ -395,31 +451,18 @@ static void battery_event_handler(enum halo_battery_event event, uint8_t level, 
 		break;
 
 	case HALO_BATTERY_EVENT_CHARGING_STARTED:
-		k_mutex_lock(&bas_ctx.lock, K_FOREVER);
-		/* Battery present, not discharging, charging, good level */
-		bas_ctx.battery_state = BPS_PRESENCE_PRESENT | BPS_DISCHARGING_NOT_DISCHARGING |
-					BPS_CHARGING_CHARGING | BPS_LEVEL_GOOD;
-		k_mutex_unlock(&bas_ctx.lock);
-		notify_battery_state(bas_ctx.battery_state);
-		break;
-
 	case HALO_BATTERY_EVENT_CHARGING_STOPPED:
-		k_mutex_lock(&bas_ctx.lock, K_FOREVER);
-		/* Battery present, discharging, not charging, good level */
-		bas_ctx.battery_state = BPS_PRESENCE_PRESENT | BPS_DISCHARGING_DISCHARGING |
-					BPS_CHARGING_NOT_CHARGING | BPS_LEVEL_GOOD;
-		k_mutex_unlock(&bas_ctx.lock);
-		notify_battery_state(bas_ctx.battery_state);
+		if (bas_ctx.state_ccc_cfg == GATT_CCC_START_NTF) {
+			request_notification(STATE_PENDING);
+		}
 		break;
 
 	case HALO_BATTERY_EVENT_LOW_BATTERY:
 		LOG_WRN("Low battery: %u%%", level);
-		halo_ble_battery_notify(level);
 		break;
 
 	case HALO_BATTERY_EVENT_CRITICAL_BATTERY:
 		LOG_ERR("Critical battery: %u%%", level);
-		halo_ble_battery_notify(level);
 		break;
 
 	default:
@@ -446,8 +489,8 @@ static int ble_battery_on_disconnected(uint8_t conidx)
 	bas_ctx.state_ccc_cfg = GATT_CCC_STOP_NTFIND;
 	k_mutex_unlock(&bas_ctx.lock);
 
-	/* Release semaphore in case notification was pending */
-	k_sem_give(&bas_ctx.notify_sem);
+	atomic_clear(&pending);
+	in_flight = 0;
 
 	return 0;
 }
@@ -468,13 +511,16 @@ int halo_ble_battery_init(bool reset)
 {
 	int ret;
 
-	/* Initialize synchronization primitives */
-	k_sem_init(&bas_ctx.notify_sem, 1, 1);
-	k_mutex_init(&bas_ctx.lock);
-
-	if (bas_ctx.initialized == BPS_INIT_MAGIC) {
+	/* bas_ctx can survive reset. The service registry and callback list
+	 * are rebuilt on each boot. Keep a live service intact. */
+	if (bas_ctx.initialized == BPS_INIT_MAGIC &&
+	    halo_ble_service_is_registered(&battery_service)) {
 		return 0;
 	}
+	bas_ctx.initialized = 0;
+	atomic_clear(&pending);
+	in_flight = 0;
+	k_mutex_init(&bas_ctx.lock);
 
 	/* Register GATT user service */
 	if (reset) {
@@ -482,10 +528,6 @@ int halo_ble_battery_init(bool reset)
 		bas_ctx.start_hdl = GATT_INVALID_HDL;
 		bas_ctx.level_ccc_cfg = 0;
 		bas_ctx.state_ccc_cfg = 0;
-		bas_ctx.battery_level = 100;
-		/* Initial state: Battery present, not charging, discharging, good level */
-		bas_ctx.battery_state = BPS_PRESENCE_PRESENT | BPS_DISCHARGING_DISCHARGING |
-					BPS_CHARGING_NOT_CHARGING | BPS_LEVEL_GOOD,
 		bas_ctx.conidx = GAP_INVALID_CONIDX;
 
 		alif_ble_mutex_lock(K_FOREVER);
@@ -505,23 +547,6 @@ int halo_ble_battery_init(bool reset)
 			LOG_ERR("Failed to add Battery Service: %d", ret);
 			return -EIO;
 		}
-	}
-
-	/* Get initial battery level and state */
-	int level = halo_battery_get_level();
-	if (level >= 0) {
-		bas_ctx.battery_level = (uint8_t)level;
-	}
-
-	bool charging = halo_battery_is_charging();
-	if (charging) {
-		/* Battery present, not discharging, charging, good level */
-		bas_ctx.battery_state = BPS_PRESENCE_PRESENT | BPS_DISCHARGING_NOT_DISCHARGING |
-					BPS_CHARGING_CHARGING | BPS_LEVEL_GOOD;
-	} else {
-		/* Battery present, discharging, not charging, good level */
-		bas_ctx.battery_state = BPS_PRESENCE_PRESENT | BPS_DISCHARGING_DISCHARGING |
-					BPS_CHARGING_NOT_CHARGING | BPS_LEVEL_GOOD;
 	}
 
 	/* Register battery manager callback */
@@ -547,17 +572,22 @@ int halo_ble_battery_init(bool reset)
 
 int halo_ble_battery_deinit(void)
 {
-	if (bas_ctx.initialized != BPS_INIT_MAGIC) {
+	if (bas_ctx.initialized != BPS_INIT_MAGIC ||
+	    !halo_ble_service_is_registered(&battery_service)) {
 		return 0;
 	}
+
+	bas_ctx.initialized = 0;
+	atomic_clear(&pending);
 
 	/* Unregister callbacks */
 	halo_battery_unregister_callback(&battery_cb);
 	halo_ble_service_unregister(&battery_service);
 
-	/* TODO: Remove service from GATT database if API available */
+	struct k_work_sync sync;
 
-	bas_ctx.initialized = 0;
+	k_work_cancel_delayable_sync(&notify_work, &sync);
+	in_flight = 0;
 	return 0;
 }
 

@@ -30,17 +30,12 @@ static struct {
 	/* State tracking per priority */
 	halo_led_state_t priority_states[HALO_LED_PRIORITY_LOW + 1];
 
-	/* Saved state during sleep */
-	halo_led_state_t saved_state;
-	halo_led_priority_t saved_priority;
-	bool state_saved;
+	halo_pm_sleep_mode_t mode;
+	bool applied;
+	struct k_spinlock lock;
 } led_mgr_ctx = {
-	.initialized = false,
-	.current_state = HALO_LED_STATE_OFF,
+	.mode = HALO_PM_SLEEP_NONE,
 	.current_priority = HALO_LED_PRIORITY_LOW,
-	.saved_state = HALO_LED_STATE_OFF,
-	.saved_priority = HALO_LED_PRIORITY_LOW,
-	.state_saved = false,
 };
 
 /* Blink periods for different states */
@@ -49,91 +44,32 @@ static struct {
 #define BLINK_FAST_ON_MS  250
 #define BLINK_FAST_OFF_MS 250
 
-/* Forward declarations */
-static void update_led(void);
-
-#if CONFIG_HALO_PM_MANAGER
-/**
- * @brief PM callback handler for LED power management
- */
-static int led_pm_callback_handler(halo_pm_event_t event, halo_pm_sleep_mode_t mode,
-				   void *user_data)
+/* Halo's LED driver uses MMIO and timer operations only. Serialize both
+ * the priority decision and the write against other callers and timer IRQs. */
+static int apply_state(halo_led_state_t state)
 {
-	ARG_UNUSED(mode);
-	ARG_UNUSED(user_data);
+	const struct device *dev = led_mgr_ctx.led_dev;
 
-	switch (event) {
-	case HALO_PM_EVENT_SUSPEND:
-		/* Save current state and turn off LED */
-		led_mgr_ctx.saved_state = led_mgr_ctx.current_state;
-		led_mgr_ctx.saved_priority = led_mgr_ctx.current_priority;
-		led_mgr_ctx.state_saved = true;
-
-		/* Turn off LED completely */
-		led_off(led_mgr_ctx.led_dev, 0);
-
-		LOG_DBG("LED suspended - saved state: %d prio: %d", led_mgr_ctx.saved_state,
-			led_mgr_ctx.saved_priority);
-		return 0; /* Always suspend LED (needs resume) */
-
-	case HALO_PM_EVENT_RESUME:
-		/* Note: PM manager will only call this if we returned 0 from suspend */
-		/* Restore previous state */
-		led_mgr_ctx.current_state = led_mgr_ctx.saved_state;
-		led_mgr_ctx.current_priority = led_mgr_ctx.saved_priority;
-		update_led();
-		led_mgr_ctx.state_saved = false;
-
-		LOG_DBG("LED resumed - restored state: %d prio: %d", led_mgr_ctx.current_state,
-			led_mgr_ctx.current_priority);
-		return 0;
-
-	default:
-		break;
-	}
-
-	return 0;
-}
-#endif
-
-/**
- * @brief Update LED based on current state
- */
-static void update_led(void)
-{
-	switch (led_mgr_ctx.current_state) {
+	switch (state) {
 	case HALO_LED_STATE_OFF:
-		led_off(led_mgr_ctx.led_dev, 0);
-		break;
-
+		return led_off(dev, 0);
 	case HALO_LED_STATE_ON:
-		led_on(led_mgr_ctx.led_dev, 0);
-		break;
-
-	case HALO_LED_STATE_BLINK_SLOW:
-		led_blink(led_mgr_ctx.led_dev, 0, BLINK_SLOW_ON_MS, BLINK_SLOW_OFF_MS);
-		break;
-
-	case HALO_LED_STATE_BLINK_FAST:
-		led_blink(led_mgr_ctx.led_dev, 0, BLINK_FAST_ON_MS, BLINK_FAST_OFF_MS);
-		break;
-
-	case HALO_LED_STATE_BREATHING:
-		/* Breathing effect - blink(0,0) triggers breathing mode in driver */
-		led_blink(led_mgr_ctx.led_dev, 0, 0, 0);
-		break;
-
+		return led_on(dev, 0);
+	case HALO_LED_STATE_DIM:
+		return led_set_brightness(dev, 0, 25);
 	case HALO_LED_STATE_PAIRING:
-		/* Pairing pattern - 1Hz blink */
-		led_blink(led_mgr_ctx.led_dev, 0, BLINK_SLOW_ON_MS, BLINK_SLOW_OFF_MS);
-		break;
+	case HALO_LED_STATE_BLINK_SLOW:
+		return led_blink(dev, 0, BLINK_SLOW_ON_MS, BLINK_SLOW_OFF_MS);
+	case HALO_LED_STATE_BLINK_FAST:
+		return led_blink(dev, 0, BLINK_FAST_ON_MS, BLINK_FAST_OFF_MS);
+	case HALO_LED_STATE_BREATHING:
+		return led_blink(dev, 0, 0, 0);
+	default:
+		return -EINVAL;
 	}
 }
 
-/**
- * @brief Find the highest priority active state
- */
-static void find_highest_priority_state(void)
+static int resolve_locked(void)
 {
 	halo_led_priority_t highest_prio = HALO_LED_PRIORITY_LOW;
 	halo_led_state_t highest_state = HALO_LED_STATE_OFF;
@@ -146,10 +82,65 @@ static void find_highest_priority_state(void)
 		}
 	}
 
-	led_mgr_ctx.current_state = highest_state;
+	halo_led_state_t target = highest_state;
+
+	/* Standby blocks Lua but keeps the CPU and GPIO alive. Leave the
+	 * charger visible without a 40 Hz breathing timer. Light/deep stay dark. */
+	if (led_mgr_ctx.mode == HALO_PM_SLEEP_STANDBY) {
+		if (led_mgr_ctx.priority_states[HALO_LED_PRIORITY_MEDIUM] == HALO_LED_STATE_OFF) {
+			target = HALO_LED_STATE_OFF;
+		} else if (target == HALO_LED_STATE_BREATHING) {
+			target = HALO_LED_STATE_DIM;
+		}
+	} else if (led_mgr_ctx.mode != HALO_PM_SLEEP_NONE) {
+		target = HALO_LED_STATE_OFF;
+	}
+
 	led_mgr_ctx.current_priority = highest_prio;
-	update_led();
+	if (led_mgr_ctx.applied && led_mgr_ctx.current_state == target) {
+		return 0;
+	}
+
+	int ret = apply_state(target);
+
+	led_mgr_ctx.applied = ret == 0;
+	if (ret == 0) {
+		led_mgr_ctx.current_state = target;
+	}
+	return ret;
 }
+
+#if CONFIG_HALO_PM_MANAGER
+static int led_pm_callback_handler(halo_pm_event_t event, halo_pm_sleep_mode_t mode,
+				   void *user_data)
+{
+	ARG_UNUSED(user_data);
+	if (event != HALO_PM_EVENT_SUSPEND && event != HALO_PM_EVENT_RESUME) {
+		return 1;
+	}
+
+	k_spinlock_key_t key = k_spin_lock(&led_mgr_ctx.lock);
+
+	led_mgr_ctx.mode = event == HALO_PM_EVENT_SUSPEND ? mode : HALO_PM_SLEEP_NONE;
+	if (event == HALO_PM_EVENT_RESUME && mode != HALO_PM_SLEEP_STANDBY) {
+		led_mgr_ctx.applied = false;
+	}
+	int ret = resolve_locked();
+	halo_led_state_t state = led_mgr_ctx.current_state;
+	halo_led_priority_t priority = led_mgr_ctx.current_priority;
+
+	k_spin_unlock(&led_mgr_ctx.lock, key);
+	if (ret < 0) {
+		LOG_WRN("LED PM write failed: %d", ret);
+	}
+	if (event == HALO_PM_EVENT_SUSPEND) {
+		LOG_DBG("LED suspended - saved state: %d prio: %d", state, priority);
+	} else {
+		LOG_DBG("LED resumed - restored state: %d prio: %d", state, priority);
+	}
+	return 0;
+}
+#endif
 
 int halo_led_init(void)
 {
@@ -179,6 +170,7 @@ int halo_led_init(void)
 	}
 #endif
 
+	led_mgr_ctx.initialized = true;
 	LOG_DBG("LED manager initialized");
 	return 0;
 }
@@ -189,30 +181,25 @@ int halo_led_set_state(halo_led_state_t state, halo_led_priority_t priority)
 		return -EINVAL;
 	}
 
-	/* Set state for this priority */
-	led_mgr_ctx.priority_states[priority] = state;
-
-	/* Update current state if this priority is higher or equal */
-	if (priority <= led_mgr_ctx.current_priority) {
-		find_highest_priority_state();
+	if (!led_mgr_ctx.initialized) {
+		return -ENODEV;
+	}
+	if ((unsigned int)state > HALO_LED_STATE_DIM) {
+		return -EINVAL;
 	}
 
-	return 0;
+	k_spinlock_key_t key = k_spin_lock(&led_mgr_ctx.lock);
+
+	led_mgr_ctx.priority_states[priority] = state;
+	int ret = resolve_locked();
+
+	k_spin_unlock(&led_mgr_ctx.lock, key);
+	return ret;
 }
 
 int halo_led_clear_state(halo_led_priority_t priority)
 {
-	if (priority > HALO_LED_PRIORITY_LOW || priority < HALO_LED_PRIORITY_HIGH) {
-		return -EINVAL;
-	}
-
-	/* Clear state for this priority */
-	led_mgr_ctx.priority_states[priority] = HALO_LED_STATE_OFF;
-
-	/* Find new highest priority state */
-	find_highest_priority_state();
-
-	return 0;
+	return halo_led_set_state(HALO_LED_STATE_OFF, priority);
 }
 
 int halo_led_get_current_state(halo_led_state_t *state, halo_led_priority_t *priority)
@@ -221,8 +208,11 @@ int halo_led_get_current_state(halo_led_state_t *state, halo_led_priority_t *pri
 		return -EINVAL;
 	}
 
+	k_spinlock_key_t key = k_spin_lock(&led_mgr_ctx.lock);
+
 	*state = led_mgr_ctx.current_state;
 	*priority = led_mgr_ctx.current_priority;
+	k_spin_unlock(&led_mgr_ctx.lock, key);
 
 	return 0;
 }

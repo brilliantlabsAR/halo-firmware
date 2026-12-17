@@ -12,7 +12,8 @@ LOG_MODULE_REGISTER(gpio_button, CONFIG_INPUT_LOG_LEVEL);
 enum gpio_button_state {
 	BUTTON_STATE_IDLE,
 	BUTTON_STATE_PRESSED,
-	BUTTON_STATE_WAIT_DOUBLE
+	BUTTON_STATE_WAIT_DOUBLE,
+	BUTTON_STATE_WAIT_RELEASE
 };
 
 struct gpio_button_config {
@@ -118,6 +119,14 @@ static void check_long_press_trigger(const struct device *dev, struct gpio_butto
 		if ((int)i > data->long_press_triggered_level && press_duration >= threshold) {
 			// Auto callback for levels 2+ (immediate trigger)
 			if (data->event_cb[action]) {
+				/* Earlier callbacks (notably pairing) can block. Only
+				 * dispatch the destructive action on a fresh held sample. */
+				if (action == BUTTON_LONG_PRESS_LEVEL_3 &&
+				    gpio_pin_get_dt(&cfg->gpio) <= 0) {
+					data->press_count = 0;
+					data->state = BUTTON_STATE_WAIT_RELEASE;
+					return;
+				}
 				data->long_press_triggered_level = i;
 				data->long_press_triggered = true;
 				data->event_cb[action](dev, action);
@@ -143,14 +152,14 @@ static void handle_button_release(const struct device *dev, struct gpio_button_d
 	}
 
 	if (long_press_detected) {
-		// Long press detected on release
-		if (data->event_cb[long_press_level]) {
-			data->press_count = 0; // Reset press count
+		/* A late release poll cannot prove the button was held through
+		 * the factory-reset threshold. Keep shorter release actions. */
+		data->press_count = 0;
+		if (long_press_level != BUTTON_LONG_PRESS_LEVEL_3 &&
+		    data->event_cb[long_press_level]) {
 			data->event_cb[long_press_level](dev, long_press_level);
-			data->state = BUTTON_STATE_IDLE; // Reset to IDLE
-		} else {
-			data->state = BUTTON_STATE_IDLE; // No callback, reset state
 		}
+		data->state = BUTTON_STATE_IDLE;
 	} else {
 		// Short press
 		if (data->press_count == 1) {
@@ -175,10 +184,22 @@ static void gpio_button_thread_cb(const struct device *dev)
 	data->state = BUTTON_STATE_IDLE;
 
 	while (1) {
-		bool pressed = gpio_pin_get_dt(&cfg->gpio);
+		int pressed = gpio_pin_get_dt(&cfg->gpio);
 		int64_t now = k_uptime_get();
 
+		/* A failed read is neither a press nor a release. Require a
+		 * confirmed release before accepting another gesture. */
+		if (pressed < 0) {
+			data->press_count = 0;
+			data->state = BUTTON_STATE_WAIT_RELEASE;
+		}
+
 		switch (data->state) {
+		case BUTTON_STATE_WAIT_RELEASE:
+			if (pressed == 0) {
+				data->state = BUTTON_STATE_IDLE;
+			}
+			break;
 		case BUTTON_STATE_IDLE:
 			if (pressed) {
 				data->press_time = now;

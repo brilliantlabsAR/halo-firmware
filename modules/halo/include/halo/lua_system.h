@@ -54,6 +54,13 @@ extern "C" {
  */
 int lua_open_system_library(lua_State *L);
 
+/**
+ * Reserve ship entry across the button and Lua threads. The button must
+ * reset or power off once granted. Lua drops its own claim on failure.
+ * @return 0 if reserved, positive if plugged in, negative errno otherwise.
+ */
+int halo_ship_claim(void);
+
 #ifdef __cplusplus
 }
 #endif

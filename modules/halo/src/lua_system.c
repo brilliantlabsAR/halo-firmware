@@ -3,7 +3,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include <errno.h>
 #include <stdio.h>
+#include <zephyr/sys/atomic.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/reboot.h>
@@ -408,6 +410,29 @@ static int lua_battery_charging(lua_State *L)
 	return 1;
 }
 
+/* Keep a script from switching off the rails during a physical reset. */
+static atomic_t ship_busy;
+
+int halo_ship_claim(void)
+{
+	if (!atomic_cas(&ship_busy, 0, 1)) {
+		return -EBUSY;
+	}
+
+	/* CHG_DET must read detached twice. Charge inhibit, a full cell or
+	 * stale telemetry cannot establish that the plug is absent. */
+	int present = halo_battery_charger_present();
+
+	if (present == 0) {
+		k_sleep(K_MSEC(20));
+		present = halo_battery_charger_present();
+	}
+	if (present != 0) {
+		atomic_clear(&ship_busy);
+	}
+	return present;
+}
+
 /**
  * @brief Lua: frame.ship_mode()
  *
@@ -422,38 +447,42 @@ static int lua_battery_charging(lua_State *L)
  *   frame.ship_mode()
  *
  * @param L Lua state
- * @return 0 (function does not return if successful)
+ * @return Raises a Lua error on refusal. Success does not return.
  */
 static int lua_ship_mode(lua_State *L)
 {
-	ARG_UNUSED(L);
-
-	if (halo_battery_is_charging()) {
-		return luaL_error(L, "cannot enter ship mode while charging");
-	}
-
 	const struct device *sm = DEVICE_DT_GET(DT_ALIAS(shutdown));
 
 	if (!device_is_ready(sm)) {
 		return luaL_error(L, "ship mode device not ready");
 	}
 
-	LOG_WRN("Entering ship mode - device will shut down completely");
-	LOG_WRN("Hardware reset required to wake up!");
+	int present = halo_ship_claim();
 
-	/* Give time for log messages to be sent */
-	k_sleep(K_MSEC(100));
-
-	int ret = shutdown(sm);
-	if (ret < 0) {
-		return luaL_error(L, "failed to enter ship mode: %d", ret);
+	if (present == 0) {
+		LOG_WRN("Entering ship mode - device will shut down completely");
+		LOG_WRN("Hardware reset required to wake up!");
+		k_sleep(K_MSEC(100));
+		present = halo_battery_charger_present();
+		if (present != 0) {
+			atomic_clear(&ship_busy);
+		}
+	}
+	if (present > 0) {
+		return luaL_error(L, "cannot enter ship mode while charging");
+	}
+	if (present < 0) {
+		return luaL_error(L, "ship mode unavailable: %d", present);
 	}
 
-	/* Should not reach here if ship mode works correctly */
-	k_sleep(K_MSEC(100));
-	LOG_ERR("WARNING: Still running after ship mode command!");
+	int ret = shutdown(sm);
 
-	return 0;
+	/* A failed release must block another wipe as well as another pulse. */
+	if (ret != -EFAULT) {
+		atomic_clear(&ship_busy);
+	}
+	LOG_ERR("WARNING: Still running after ship mode command!");
+	return luaL_error(L, "failed to enter ship mode: %d", ret);
 }
 
 /**

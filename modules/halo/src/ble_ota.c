@@ -399,15 +399,18 @@ static struct mgmt_callback ota_os_reset_callback = {
 };
 #endif /* CONFIG_MCUMGR_GRP_OS_RESET_HOOK */
 
-int halo_ble_ota_init(bool reset)
+/* The transport and its callback list nodes belong to one boot. Reusing
+ * them after a failed service registration or a same-boot restart avoids
+ * reinitializing live work and appending the same hook nodes twice. */
+static int ota_transport_init_once(void)
 {
-	if (ota_ctx.initialized == BLE_OTA_INIT_MAGIC) {
+	static bool ready;
+
+	if (ready) {
 		return 0;
 	}
-
 	k_sem_init(&ota_ctx.ntf_sem, 1, 1);
 
-	int err = 0;
 	memset(&ota_ctx.transport, 0, sizeof(ota_ctx.transport));
 	ota_ctx.transport.functions.output = transport_out;
 	ota_ctx.transport.functions.get_mtu = transport_get_mtu;
@@ -425,6 +428,25 @@ int halo_ble_ota_init(bool reset)
 	mgmt_callback_register(&ota_os_reset_callback);
 #endif
 
+	ready = true;
+	return 0;
+}
+
+int halo_ble_ota_init(bool reset)
+{
+	/* ota_ctx is retained, the local service registry is not. */
+	bool registered = halo_ble_service_is_registered(&ota_service);
+
+	if (ota_ctx.initialized == BLE_OTA_INIT_MAGIC && registered) {
+		return 0;
+	}
+	ota_ctx.initialized = 0;
+	int err = ota_transport_init_once();
+
+	if (err < 0) {
+		return err;
+	}
+
 	if (reset) {
 		LOG_DBG("Registering OTA service");
 		alif_ble_mutex_lock(K_FOREVER);
@@ -432,7 +454,7 @@ int halo_ble_ota_init(bool reset)
 		if (err != GAP_ERR_NO_ERROR) {
 			alif_ble_mutex_unlock();
 			LOG_ERR("gatt_user_srv_register failed");
-			return err;
+			return -EIO;
 		}
 		ota_ctx.start_hdl = GATT_INVALID_HDL;
 		ota_ctx.ntf_cfg = 0;
@@ -445,11 +467,13 @@ int halo_ble_ota_init(bool reset)
 			return -EIO;
 		}
 	}
-	/* Register BLE service */
-	err = halo_ble_service_register(&ota_service);
-	if (err < 0) {
-		LOG_ERR("Failed to register BLE service: %d", err);
-		return err;
+	/* Deinit leaves the disconnect listener in place through host shutdown. */
+	if (!registered) {
+		err = halo_ble_service_register(&ota_service);
+		if (err < 0) {
+			LOG_ERR("Failed to register BLE service: %d", err);
+			return err;
+		}
 	}
 
 	ota_ctx.initialized = BLE_OTA_INIT_MAGIC;
@@ -459,7 +483,8 @@ int halo_ble_ota_init(bool reset)
 
 int halo_ble_ota_deinit(void)
 {
-	if (ota_ctx.initialized != BLE_OTA_INIT_MAGIC) {
+	if (ota_ctx.initialized != BLE_OTA_INIT_MAGIC ||
+	    !halo_ble_service_is_registered(&ota_service)) {
 		LOG_WRN("BLE OTA Service not initialized");
 		return 0;
 	}

@@ -24,7 +24,8 @@ static int cmd_shutdown(const struct shell *sh, size_t argc, char *argv[])
 
 	shell_print(sh, "Shutting down - entering ship mode");
 
-	shutdown(sm);
+	err = shutdown(sm);
+	shell_error(sh, "Ship mode request returned: %d", err);
 
 	return err;
 }
