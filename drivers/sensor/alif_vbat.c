@@ -82,6 +82,7 @@ struct alif_vbat_config {
 /* Data structure for the VBAT driver */
 struct alif_vbat_data {
 	bool power_enabled;
+	bool adc_ready;
 	int32_t raw_voltage;
 	int32_t actual_voltage;
 	uint8_t current_soc;
@@ -338,6 +339,39 @@ static int32_t charge_offset_mv(uint8_t soc)
 	return charge_offset[n - 1].offset_mv;
 }
 
+/* ADC availability must not gate attachment, manual inhibit or ship
+ * safety. Retry channel setup on the next measurement after a failure. */
+static int prepare_adc(const struct device *dev)
+{
+	const struct alif_vbat_config *cfg = dev->config;
+	struct alif_vbat_data *data = dev->data;
+	int ret;
+
+	if (data->adc_ready) {
+		return 0;
+	}
+	const struct adc_channel_cfg channel_cfg = {
+		.differential = 0,
+		.channel_id = cfg->channel,
+	};
+
+	/* Check if ADC is ready */
+	if (!device_is_ready(cfg->adc)) {
+		LOG_ERR("ADC not ready");
+		return -ENODEV;
+	}
+
+	/* Setup ADC channel */
+	ret = adc_channel_setup(cfg->adc, &channel_cfg);
+	if (ret < 0) {
+		LOG_ERR("ADC channel setup failed: %d", ret);
+		return ret;
+	}
+
+	data->adc_ready = true;
+	return 0;
+}
+
 /* Fetch sensor data (voltage, SoC, and charging state) */
 static int vbat_sample_fetch(const struct device *dev, enum sensor_channel chan)
 {
@@ -350,6 +384,10 @@ static int vbat_sample_fetch(const struct device *dev, enum sensor_channel chan)
 		return charging;
 	}
 
+	ret = prepare_adc(dev);
+	if (ret < 0) {
+		return ret;
+	}
 	ret = power_control(dev, true);
 	if (ret != 0) {
 		LOG_ERR("Failed to enable power: %d", ret);
@@ -407,7 +445,12 @@ static int vbat_sample_fetch(const struct device *dev, enum sensor_channel chan)
 	data->current_soc = voltage_to_soc(soc_voltage);
 
 error:
-	power_control(dev, false);
+	if (power_control(dev, false) < 0) {
+		LOG_WRN("VBAT divider release failed, retrying");
+		if (power_control(dev, false) < 0 && ret == 0) {
+			ret = -EIO;
+		}
+	}
 	return ret;
 }
 
@@ -534,6 +577,9 @@ int vbat_trigger_set(const struct device *dev, const struct sensor_trigger *trig
 	data->charge_state_trigger = trig;
 	data->charge_state_handler = handler;
 
+	if (!data->dev) {
+		return -ENODEV;
+	}
 	return gpio_pin_interrupt_configure_dt(&cfg->state_gpio, GPIO_INT_EDGE_BOTH);
 }
 
@@ -589,11 +635,6 @@ static int vbat_init(const struct device *dev)
 	const struct alif_vbat_config *cfg = dev->config;
 	int ret;
 
-	const struct adc_channel_cfg channel_cfg = {
-		.differential = 0,
-		.channel_id = cfg->channel,
-	};
-
 	/* Configure enable GPIO if available */
 	if (gpio_is_ready_dt(&cfg->enable_gpio)) {
 		ret = gpio_pin_configure_dt(&cfg->enable_gpio, GPIO_OUTPUT_INACTIVE);
@@ -619,19 +660,6 @@ static int vbat_init(const struct device *dev)
 		return -ENODEV;
 	}
 
-	/* Check if ADC is ready */
-	if (!device_is_ready(cfg->adc)) {
-		LOG_ERR("ADC not ready");
-		return -ENODEV;
-	}
-
-	/* Setup ADC channel */
-	ret = adc_channel_setup(cfg->adc, &channel_cfg);
-	if (ret < 0) {
-		LOG_ERR("ADC channel setup failed: %d", ret);
-		return ret;
-	}
-
 	/* Configure state GPIO for input */
 	if (gpio_is_ready_dt(&cfg->state_gpio)) {
 		ret = gpio_pin_configure_dt(&cfg->state_gpio, GPIO_INPUT);
@@ -647,7 +675,7 @@ static int vbat_init(const struct device *dev)
 		ret = vbat_init_interrupt(dev);
 		if (ret < 0) {
 			LOG_ERR("Failed to initialize interrupts: %d", ret);
-			return ret;
+			/* The input was configured above. Retain polling fallback. */
 		}
 	}
 #endif
