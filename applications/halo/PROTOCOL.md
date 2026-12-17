@@ -314,14 +314,16 @@ Retrieves current battery voltage in millivolts.
 
 #### `frame.battery_charging()`
 
-Checks if the battery is currently charging.
+Reports charger detection with software charging enabled. This legacy signal
+drives the standby policy. Use the LED for the controller activity indication.
+Neither signal measures current into a cell.
 
 - **Parameters:** None
-- **Returns:** `boolean` (true if charging, false otherwise)
+- **Returns:** `boolean` (true if attached and enabled, false otherwise)
 - **Example:**
   ```lua
   if frame.battery_charging() then
-      print("Battery is charging")
+      print("Charger detected and enabled")
   else
       print("Battery not charging")
   end
@@ -329,9 +331,9 @@ Checks if the battery is currently charging.
 
 #### `frame.ship_mode()`
 
-Enters ship mode (ultra-low power shutdown). Device can only be woken up by hardware reset or power cycle. This is typically used for long-term storage or shipping.
+Requests ship mode for long-term storage or shipping. Disconnect the charger first.
 
-**WARNING:** After calling this function, the device will be completely powered down and will require a hardware reset to wake up!
+**Wake from ship mode by connecting a powered charger.** A button press alone cannot restore power.
 
 - **Parameters:** None
 - **Returns:** Successful power cutoff does not return. A connected charger,
