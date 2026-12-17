@@ -477,13 +477,21 @@ int halo_ble_sec_init(void)
 		return ret;
 	}
 
+	/* A retained bond table can be reused. Its kernel owner and waiters
+	 * belong to the previous boot. Repair the lock before the pairing LED
+	 * reads the table, without resetting it on a same-boot re-entry. */
+	static bool lock_initialized;
+
+	if (!lock_initialized) {
+		k_mutex_init(&sec_ctx.lock);
+		lock_initialized = true;
+	}
+
 	if (sec_ctx.initialized == BLE_SECURITY_INIT_MAGIC) {
 		/* Warm reboot: bond table survived in noinit RAM */
 		update_pairing_led();
 		return 0;
 	}
-
-	k_mutex_init(&sec_ctx.lock);
 
 	k_mutex_lock(&sec_ctx.lock, K_FOREVER);
 
