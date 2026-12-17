@@ -272,15 +272,17 @@ static int lua_file_open(lua_State *L)
 		return luaL_error(L, "cannot open file '%s': %d", filename, ret);
 	}
 
-	/* If write mode, truncate file */
+	stream->is_open = true;
+	/* Never acknowledge an overwrite while old trailing bytes remain. */
 	if (mode[0] == 'w') {
 		ret = fs_truncate(&stream->file, 0);
 		if (ret < 0) {
 			LOG_WRN("Failed to truncate file: %d", ret);
+			file_stream_close(stream);
+			return luaL_error(L, "error truncating file: %d", ret);
 		}
 	}
 
-	stream->is_open = true;
 	return 1;
 }
 
