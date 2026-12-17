@@ -334,7 +334,9 @@ Enters ship mode (ultra-low power shutdown). Device can only be woken up by hard
 **WARNING:** After calling this function, the device will be completely powered down and will require a hardware reset to wake up!
 
 - **Parameters:** None
-- **Returns:** None (does not return if successful)
+- **Returns:** Successful power cutoff does not return. A connected charger,
+  unreadable attachment state, busy ship path or failed cutoff raises a Lua
+  error. This call never requests a factory reset.
 - **Example:**
   ```lua
   frame.ship_mode()

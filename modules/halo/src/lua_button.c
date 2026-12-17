@@ -276,7 +276,7 @@ static void button_event_cb_long_press_level3(const struct device *dev, enum but
 	 * empty table: ship mode honoured, a cold power cycle, a warm reset, or
 	 * the reboot below. Doing it after shutdown() left a gap - a hardware
 	 * power cycle outruns the code below (observed: the rail drops and comes
-	 * back ~0.6 s later, before the 500 ms wait elapses), and a warm reset
+	 * back ~0.6 s later), and a warm reset
 	 * would have carried phantom bonds into a device whose settings are
 	 * empty (halo_ble_sec_init() returns early on a surviving magic). */
 	halo_ble_sec_invalidate();
@@ -297,8 +297,8 @@ static void button_event_cb_long_press_level3(const struct device *dev, enum but
 	 * the wipe cannot be undone. Skip SM and reboot into the clean state. */
 	present = halo_battery_charger_present();
 	if (present == 0) {
-		shutdown(sm);
-		k_sleep(K_MSEC(500));
+		ret = shutdown(sm);
+		LOG_ERR("Ship mode request returned: %d", ret);
 	} else {
 		LOG_WRN("Ship mode blocked after reset: CHG_DET=%d", present);
 	}

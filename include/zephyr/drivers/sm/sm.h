@@ -18,12 +18,12 @@ extern "C" {
 /**
  * @brief Shutdown device and enter ship mode
  *
- * Triggers ship mode by setting the control GPIO high, putting the
- * device into ultra-low power state. Device can only be woken up
- * by hardware reset or power cycle.
+ * Thread context only. Successful cutoff removes power and never
+ * returns. If the CPU survives, the driver attempts to release SM.
  *
  * @param dev Pointer to the ship mode device
- * @return 0 on success, negative errno on failure
+ * @return -ETIMEDOUT if still running, -EBUSY if unavailable,
+ *         -EFAULT if release failed, or a negative device/GPIO error.
  */
 int shutdown(const struct device *dev);
 

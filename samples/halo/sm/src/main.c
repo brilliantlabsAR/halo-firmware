@@ -33,15 +33,9 @@ int main(void)
 
 	printk("\nShutting down now!\n");
 	
-	shutdown(sm);
+	int ret = shutdown(sm);
 
-	/* Should not reach here if ship mode works correctly */
-	k_sleep(K_SECONDS(1));
 	printk("WARNING: Still running! Check hardware.\n");
-
-	while (1) {
-		k_sleep(K_FOREVER);
-	}
-	
-	return 0;
+	printk("Ship mode request returned: %d\n", ret);
+	return ret;
 }

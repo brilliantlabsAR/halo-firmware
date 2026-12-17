@@ -447,7 +447,7 @@ int halo_ship_claim(void)
  *   frame.ship_mode()
  *
  * @param L Lua state
- * @return 0 (function does not return if successful)
+ * @return Raises a Lua error on refusal. Success does not return.
  */
 static int lua_ship_mode(lua_State *L)
 {
@@ -477,17 +477,12 @@ static int lua_ship_mode(lua_State *L)
 
 	int ret = shutdown(sm);
 
-	if (ret < 0) {
+	/* A failed release must block another wipe as well as another pulse. */
+	if (ret != -EFAULT) {
 		atomic_clear(&ship_busy);
-		return luaL_error(L, "failed to enter ship mode: %d", ret);
 	}
-
-	/* Should not reach here if ship mode works correctly */
-	k_sleep(K_MSEC(100));
 	LOG_ERR("WARNING: Still running after ship mode command!");
-	atomic_clear(&ship_busy);
-
-	return 0;
+	return luaL_error(L, "failed to enter ship mode: %d", ret);
 }
 
 /**
