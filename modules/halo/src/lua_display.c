@@ -860,6 +860,9 @@ static int lua_display_text(lua_State *L)
 	lua_Integer y = luaL_checkinteger(L, 3);
 	lua_Integer color = luaL_optinteger(L, 4, 0xFFFFFF);
 
+	if (x > LOG_WIDTH || y > LOG_HEIGHT) {
+		return 0;
+	}
 	if (x < 1) x = 1;
 	if (y < 1) y = 1;
 	x -= 1;
@@ -1232,10 +1235,13 @@ static int lua_display_draw_char(lua_State *L)
 {
 #ifdef CONFIG_CDC200
 	int c = luaL_checkinteger(L, 1);
-	int x = luaL_checkinteger(L, 2);
-	int y = luaL_checkinteger(L, 3);
+	lua_Integer x = luaL_checkinteger(L, 2);
+	lua_Integer y = luaL_checkinteger(L, 3);
 	int color = luaL_checkinteger(L, 4);
 
+	if (x > LOG_WIDTH || y > LOG_HEIGHT) {
+		return 0;
+	}
 	if (x < 1) x = 1;
 	if (y < 1) y = 1;
 	x -= 1;
@@ -1259,9 +1265,9 @@ static int lua_display_draw_char(lua_State *L)
 static int lua_display_set_font(lua_State *L)
 {
 #ifdef CONFIG_CDC200
-	int font_id = luaL_checkinteger(L, 1);
-	int size = luaL_optinteger(L, 2, 8);
-	int scale = luaL_optinteger(L, 3, 1);
+	lua_Integer font_id = luaL_checkinteger(L, 1);
+	lua_Integer size = luaL_optinteger(L, 2, 8);
+	lua_Integer scale = luaL_optinteger(L, 3, 1);
 
 	if (font_id < 0 || font_id >= ARRAY_SIZE(font_list)) {
 		return luaL_error(L, "invalid font id (must be 0-%d)", ARRAY_SIZE(font_list) - 1);
@@ -1273,7 +1279,7 @@ static int lua_display_set_font(lua_State *L)
 	if (size < 8 || size % 8 != 0) {
 		return luaL_error(L, "invalid font size (must be a multiple of 8)");
 	}
-	if (scale < 1 || (size / 8) * scale > UINT8_MAX) {
+	if (scale < 1 || scale > UINT8_MAX / (size / 8)) {
 		return luaL_error(L, "invalid scale");
 	}
 

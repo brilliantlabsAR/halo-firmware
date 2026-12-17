@@ -1,4 +1,4 @@
-#include <string.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <math.h>
 #include <zephyr/kernel.h>
@@ -578,7 +578,7 @@ int canvas_draw_char(Canvas *canvas, uint16_t c, int x, int y, Color color)
 
 	uint8_t w, h;
 	int8_t xo, yo;
-	uint8_t advance = 0;
+	int advance = 0;
 
 	if ((c >= pgm_read_word(&gfxFont->first)) && (c <= pgm_read_word(&gfxFont->last))) {
 		c -= pgm_read_word(&gfxFont->first);
@@ -600,6 +600,13 @@ int canvas_draw_char(Canvas *canvas, uint16_t c, int x, int y, Color color)
 			GFXglyph *glyph_ascent =
 				&(((GFXglyph *)pgm_read_dword(&gfxFont->glyph))['H' - first]);
 			ascent = pgm_read_byte(&glyph_ascent->yOffset);
+		}
+		/* Keep the full advance for width queries, but never expand a glyph
+		 * outside the framebuffer. Check before adding offsets to x or y. */
+		int top = (yo - ascent) * size;
+		if (x >= LOG_WIDTH - xo * size || x < -(xo + w) * size ||
+		    y >= LOG_HEIGHT - top || y < -top - h * size) {
+			return advance;
 		}
 		y -= ascent * size;
 
@@ -662,10 +669,12 @@ int canvas_draw_char(Canvas *canvas, uint16_t c, int x, int y, Color color)
 int canvas_draw_string(Canvas *canvas, const char *str, int x, int y, Color color)
 {
 	int total_w = 0;
-	int len = strlen(str);
-	for (int i = 0; i < len; i++) {
-		int w = canvas_draw_char(canvas, str[i], x, y, color);
-		x += w;
+	while (*str) {
+		int w = canvas_draw_char(canvas, *str++, x, y, color);
+		if (total_w > INT_MAX - w) {
+			return INT_MAX;
+		}
+		x = x > INT_MAX - w ? INT_MAX : x + w;
 		total_w += w;
 	}
 	return total_w;
