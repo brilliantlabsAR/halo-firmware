@@ -216,35 +216,25 @@ void canvas_draw_line(Canvas *canvas, int x0, int y0, int x1, int y1, Color colo
 // Optimized rectangle drawing
 void canvas_draw_rect(Canvas *canvas, int x, int y, int w, int h, Color color, bool filled)
 {
-	// Validate parameters
-	if (w <= 0 || h <= 0) {
+	/* Lua dimensions can consume the entire int range. Clip the inclusive
+	 * endpoints before narrowing, even when the origin is off-screen. */
+	if (w <= 0 || h <= 0 || x >= LOG_WIDTH || y >= LOG_HEIGHT) {
+		return;
+	}
+	int64_t right = (int64_t)x + w - 1;
+	int64_t bottom = (int64_t)y + h - 1;
+	if (right < 0 || bottom < 0) {
 		return;
 	}
 
-	// Calculate boundaries
-	int x_end = x + w - 1;
-	int y_end = y + h - 1;
+	int x_end = right >= LOG_WIDTH ? LOG_WIDTH - 1 : (int)right;
+	int y_end = bottom >= LOG_HEIGHT ? LOG_HEIGHT - 1 : (int)bottom;
 
-	// Clamp coordinates to canvas boundaries
 	if (x < 0) {
 		x = 0;
 	}
-	if (x_end >= LOG_WIDTH) {
-		x_end = LOG_WIDTH - 1;
-	}
 	if (y < 0) {
 		y = 0;
-	}
-	if (y_end >= LOG_HEIGHT) {
-		y_end = LOG_HEIGHT - 1;
-	}
-
-	// Calculate actual size after clamping
-	w = x_end - x + 1;
-	h = y_end - y + 1;
-
-	if (w <= 0 || h <= 0) {
-		return;
 	}
 
 	if (filled) {
