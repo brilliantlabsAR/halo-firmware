@@ -285,9 +285,7 @@ static void button_event_cb_long_press_level3(const struct device *dev, enum but
 		/* Flash state is now unknown - reboot rather than ship a device
 		 * that may hold a half-erased filesystem. */
 		LOG_ERR("Factory reset failed: %d - rebooting", ret);
-		k_sleep(K_MSEC(100));
-		sys_reboot(SYS_REBOOT_COLD);
-		return;
+		goto reboot;
 	}
 
 	/* Give time for log messages to be sent */
@@ -304,7 +302,13 @@ static void button_event_cb_long_press_level3(const struct device *dev, enum but
 	}
 
 	LOG_ERR("Ship mode refused (external power?) - rebooting into factory state");
+reboot:
 	k_sleep(K_MSEC(100));
+#ifdef CONFIG_HALO_BLE_MANAGER
+	/* This is an orderly fallback. Do not leave the next boot looking
+	 * like an interrupted reset just because BLE was still running. */
+	halo_ble_conn_prepare_reboot();
+#endif
 	sys_reboot(SYS_REBOOT_COLD);
 }
 
