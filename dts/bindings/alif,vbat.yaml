@@ -19,6 +19,10 @@ properties:
     required: false
     description: GPIO specifier for charge state
 
+  charge-status-gpios:
+    type: phandle-array
+    description: Optional charger STAT input, separate from attachment detect
+
   output-ohms:
     type: int
     required: true

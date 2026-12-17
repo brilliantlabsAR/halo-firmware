@@ -110,6 +110,7 @@
 		enable-gpios = <&gpio7 7 GPIO_ACTIVE_HIGH>;
         adc = <&adc0>;
 	    state-gpios = <&gpio1 3 GPIO_ACTIVE_LOW>;
+	    charge-status-gpios = <&gpio0 5 GPIO_ACTIVE_LOW>; /* U5 STAT, external pull-up */
         channel = <4>;
         output-ohms = <1000>;
         full-ohms = <2400>;
