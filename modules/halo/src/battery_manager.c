@@ -6,6 +6,7 @@
 #include <zephyr/device.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/drivers/sensor.h>
+#include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/led.h>
 #include <zephyr/sys/dlist.h>
 #include <string.h>
@@ -366,6 +367,17 @@ static int battery_pm_callback(halo_pm_event_t event, halo_pm_sleep_mode_t mode,
 #endif 
 /* Public API implementations */
 
+int halo_battery_charger_present(void)
+{
+	static const struct gpio_dt_spec detect = GPIO_DT_SPEC_GET(DT_NODELABEL(vbat), state_gpios);
+
+	if (!device_is_ready(DEVICE_DT_GET(DT_NODELABEL(vbat))) || !gpio_is_ready_dt(&detect)) {
+		return -ENODEV;
+	}
+	/* Ship safety ignores the TS override. CHG_DET is physically high on attach. */
+	return gpio_pin_get_raw(detect.port, detect.pin);
+}
+
 int halo_battery_init(void)
 {
 	int ret;
@@ -396,7 +408,7 @@ int halo_battery_init(void)
 
 	/* Configure charging state trigger AFTER initial read to avoid race
 	 * between trigger ISR and init thread corrupting LED driver state */
-	struct sensor_trigger trig = {
+	static const struct sensor_trigger trig = {
 		.type = SENSOR_TRIG_DELTA,
 		.chan = SENSOR_CHAN_GAUGE_STDBY_CURRENT,
 	};
