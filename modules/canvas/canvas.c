@@ -446,6 +446,14 @@ void canvas_draw_polygon(Canvas *canvas, const int *points, int count, Color col
 		max_y = LOG_HEIGHT - 1;
 	}
 
+	/* A horizontal triangle has no slope. The union of these two spans
+	 * includes all three vertices, regardless of their input order. */
+	if (top[1] == bot[1]) {
+		canvas_draw_line(canvas, top[0], min_y, mid[0], min_y, color);
+		canvas_draw_line(canvas, mid[0], min_y, bot[0], min_y, color);
+		return;
+	}
+
 	// Precompute slopes (constant for each half)
 	float slope_left_top = 0, slope_left_bottom = 0;
 	if (mid[1] != top[1]) {
@@ -461,7 +469,7 @@ void canvas_draw_polygon(Canvas *canvas, const int *points, int count, Color col
 	// Fill the triangle using scanlines
 	for (int y = min_y; y <= max_y; y++) {
 		// Check if we passed the first vertex
-		if (y > mid[1] && y <= bot[1]) {
+		if (y > mid[1] || top[1] == mid[1]) {
 			// Bottom half: use precomputed slopes
 			x_left = mid[0] + slope_left_bottom * (y - mid[1]);
 			x_right = top[0] + slope_right * (y - top[1]);
@@ -478,17 +486,13 @@ void canvas_draw_polygon(Canvas *canvas, const int *points, int count, Color col
 			x_right = tmp;
 		}
 
-		// Draw the scanline
-		int start_x = (int)x_left;
-		int end_x = (int)x_right;
-
-		// Clamp to canvas boundaries
-		if (start_x < 0) {
-			start_x = 0;
+		/* Large positive Lua coordinates can round to 2^31 in float.
+		 * Intersect with the screen before converting back to int. */
+		if (x_left >= LOG_WIDTH || x_right < 0) {
+			continue;
 		}
-		if (end_x >= LOG_WIDTH) {
-			end_x = LOG_WIDTH - 1;
-		}
+		int start_x = x_left < 0 ? 0 : (int)x_left;
+		int end_x = x_right >= LOG_WIDTH ? LOG_WIDTH - 1 : (int)x_right;
 
 		// Draw line between left and right edges
 		if (start_x <= end_x) {
