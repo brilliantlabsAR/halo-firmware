@@ -1,4 +1,4 @@
-#include <string.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <math.h>
 #include <zephyr/kernel.h>
@@ -216,35 +216,25 @@ void canvas_draw_line(Canvas *canvas, int x0, int y0, int x1, int y1, Color colo
 // Optimized rectangle drawing
 void canvas_draw_rect(Canvas *canvas, int x, int y, int w, int h, Color color, bool filled)
 {
-	// Validate parameters
-	if (w <= 0 || h <= 0) {
+	/* Lua dimensions can consume the entire int range. Clip the inclusive
+	 * endpoints before narrowing, even when the origin is off-screen. */
+	if (w <= 0 || h <= 0 || x >= LOG_WIDTH || y >= LOG_HEIGHT) {
+		return;
+	}
+	int64_t right = (int64_t)x + w - 1;
+	int64_t bottom = (int64_t)y + h - 1;
+	if (right < 0 || bottom < 0) {
 		return;
 	}
 
-	// Calculate boundaries
-	int x_end = x + w - 1;
-	int y_end = y + h - 1;
+	int x_end = right >= LOG_WIDTH ? LOG_WIDTH - 1 : (int)right;
+	int y_end = bottom >= LOG_HEIGHT ? LOG_HEIGHT - 1 : (int)bottom;
 
-	// Clamp coordinates to canvas boundaries
 	if (x < 0) {
 		x = 0;
 	}
-	if (x_end >= LOG_WIDTH) {
-		x_end = LOG_WIDTH - 1;
-	}
 	if (y < 0) {
 		y = 0;
-	}
-	if (y_end >= LOG_HEIGHT) {
-		y_end = LOG_HEIGHT - 1;
-	}
-
-	// Calculate actual size after clamping
-	w = x_end - x + 1;
-	h = y_end - y + 1;
-
-	if (w <= 0 || h <= 0) {
-		return;
 	}
 
 	if (filled) {
@@ -456,6 +446,14 @@ void canvas_draw_polygon(Canvas *canvas, const int *points, int count, Color col
 		max_y = LOG_HEIGHT - 1;
 	}
 
+	/* A horizontal triangle has no slope. The union of these two spans
+	 * includes all three vertices, regardless of their input order. */
+	if (top[1] == bot[1]) {
+		canvas_draw_line(canvas, top[0], min_y, mid[0], min_y, color);
+		canvas_draw_line(canvas, mid[0], min_y, bot[0], min_y, color);
+		return;
+	}
+
 	// Precompute slopes (constant for each half)
 	float slope_left_top = 0, slope_left_bottom = 0;
 	if (mid[1] != top[1]) {
@@ -471,7 +469,7 @@ void canvas_draw_polygon(Canvas *canvas, const int *points, int count, Color col
 	// Fill the triangle using scanlines
 	for (int y = min_y; y <= max_y; y++) {
 		// Check if we passed the first vertex
-		if (y > mid[1] && y <= bot[1]) {
+		if (y > mid[1] || top[1] == mid[1]) {
 			// Bottom half: use precomputed slopes
 			x_left = mid[0] + slope_left_bottom * (y - mid[1]);
 			x_right = top[0] + slope_right * (y - top[1]);
@@ -488,17 +486,13 @@ void canvas_draw_polygon(Canvas *canvas, const int *points, int count, Color col
 			x_right = tmp;
 		}
 
-		// Draw the scanline
-		int start_x = (int)x_left;
-		int end_x = (int)x_right;
-
-		// Clamp to canvas boundaries
-		if (start_x < 0) {
-			start_x = 0;
+		/* Large positive Lua coordinates can round to 2^31 in float.
+		 * Intersect with the screen before converting back to int. */
+		if (x_left >= LOG_WIDTH || x_right < 0) {
+			continue;
 		}
-		if (end_x >= LOG_WIDTH) {
-			end_x = LOG_WIDTH - 1;
-		}
+		int start_x = x_left < 0 ? 0 : (int)x_left;
+		int end_x = x_right >= LOG_WIDTH ? LOG_WIDTH - 1 : (int)x_right;
 
 		// Draw line between left and right edges
 		if (start_x <= end_x) {
@@ -578,7 +572,7 @@ int canvas_draw_char(Canvas *canvas, uint16_t c, int x, int y, Color color)
 
 	uint8_t w, h;
 	int8_t xo, yo;
-	uint8_t advance = 0;
+	int advance = 0;
 
 	if ((c >= pgm_read_word(&gfxFont->first)) && (c <= pgm_read_word(&gfxFont->last))) {
 		c -= pgm_read_word(&gfxFont->first);
@@ -600,6 +594,13 @@ int canvas_draw_char(Canvas *canvas, uint16_t c, int x, int y, Color color)
 			GFXglyph *glyph_ascent =
 				&(((GFXglyph *)pgm_read_dword(&gfxFont->glyph))['H' - first]);
 			ascent = pgm_read_byte(&glyph_ascent->yOffset);
+		}
+		/* Keep the full advance for width queries, but never expand a glyph
+		 * outside the framebuffer. Check before adding offsets to x or y. */
+		int top = (yo - ascent) * size;
+		if (x >= LOG_WIDTH - xo * size || x < -(xo + w) * size ||
+		    y >= LOG_HEIGHT - top || y < -top - h * size) {
+			return advance;
 		}
 		y -= ascent * size;
 
@@ -662,10 +663,12 @@ int canvas_draw_char(Canvas *canvas, uint16_t c, int x, int y, Color color)
 int canvas_draw_string(Canvas *canvas, const char *str, int x, int y, Color color)
 {
 	int total_w = 0;
-	int len = strlen(str);
-	for (int i = 0; i < len; i++) {
-		int w = canvas_draw_char(canvas, str[i], x, y, color);
-		x += w;
+	while (*str) {
+		int w = canvas_draw_char(canvas, *str++, x, y, color);
+		if (total_w > INT_MAX - w) {
+			return INT_MAX;
+		}
+		x = x > INT_MAX - w ? INT_MAX : x + w;
 		total_w += w;
 	}
 	return total_w;
